@@ -26,6 +26,17 @@ npm run build
 
 Runs `tsc` for type checking, then produces a minified `main.js` and deploys it to the same target.
 
+## Releasing
+
+```bash
+npm version patch    # or minor / major
+git push --follow-tags
+```
+
+Pushing the tag triggers the release workflow, which builds the bundle and creates a GitHub release (draft) with `main.js`, `manifest.json` and `styles.css`.
+
+Tag signing: `npm version` creates a signed tag because `sign-git-tag` is enabled in `.npmrc`. This repository's local Git config sets `tag.gpgSign=false` so plain lightweight tags (`git tag 1.2.3`) work even when tag signing is enabled globally; to create a signed tag manually, use `git tag -s -m "1.2.3" 1.2.3`.
+
 ## Project layout
 
 ```text
