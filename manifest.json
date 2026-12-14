@@ -1,0 +1,9 @@
+{
+	"id": "anyview",
+	"name": "AnyView",
+	"version": "1.0.0",
+	"minAppVersion": "1.15.1",
+	"description": "Open and render TXT, DOCX, PDF, PPTX, HTML and other file formats directly inside Obsidian.",
+	"author": "study_superior",
+	"isDesktopOnly": false
+}
