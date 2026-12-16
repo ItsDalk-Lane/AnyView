@@ -1,6 +1,6 @@
 {
 	"name": "anyview",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"description": "Read-only preview for DOCX, XLSX and PPTX; edit text, code, CSV and HTML inside Obsidian.",
 	"main": "main.js",
 	"type": "module",
