@@ -15,11 +15,27 @@ main.js
 # Exclude sourcemaps
 *.map
 
+# Engines, fonts and scripts copied into the vault by every build
+assets
+
+# The release pack, with its zip, digests and notices, made by `npm run pack`
+dist
+
+# Playwright output
+test-results
+
+# Test evidence of the full edition, kept out of the public repository:
+# its screenshots show the folders and notes of the test vault
+docs/testing
+
 # obsidian
 data.json
 
 # Machine-specific vault deploy target
 .deploy-target
+
+# The security scanner's own records of this machine and session
+.mimosa
 
 # Exclude macOS Finder (System Explorer) View States
 .DS_Store

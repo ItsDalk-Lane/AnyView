@@ -1,0 +1,55 @@
+/*
+ * Layout of the browser test page only. The plugin's own stylesheet is linked
+ * before this one, so what the tests measure is the delivered layout inside
+ * hosts of a known size.
+ */
+#pdf-host {
+	width: 1100px;
+	height: 700px;
+	display: flex;
+	flex-direction: column;
+}
+
+#pdf-host.is-preview {
+	width: 900px;
+	height: 600px;
+}
+
+/* As a tab lays an Office editor out: a column of a known height, so the controls the format adds above the engine leave it the rest. */
+#office-host {
+	height: 600px;
+	display: flex;
+	flex-direction: column;
+}
+
+/* A host with no room for what is under its controls, as one made very short is: the grid of a workbook has nothing to paint in. */
+#office-host.no-room {
+	height: 1px;
+}
+
+#html-host {
+	width: 1100px;
+	height: 700px;
+	display: flex;
+	flex-direction: column;
+}
+
+/* Embeddings stand in a column the width of a note. */
+#embed-root {
+	width: 700px;
+}
+
+.reading-root {
+	width: 700px;
+}
+
+/* The live-preview editor is as tall as the test notes need, so every line of them is on screen. */
+#editor-host .cm-editor {
+	height: 4800px;
+}
+
+/* The host's name card for a line that is one embed has a padding and a background of its own, as the host draws it. */
+#editor-host .internal-embed.file-embed {
+	padding: 8px;
+	background: #fafafa;
+}

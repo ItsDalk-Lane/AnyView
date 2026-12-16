@@ -7,12 +7,18 @@ export default defineConfig(
 		'node_modules',
 		'dist',
 		'esbuild.config.mjs',
+		'playwright.config.ts',
+		'scripts/**',
 		'version-bump.mjs',
 		'versions.json',
 		'main.js',
 		'package.json',
 		'package-lock.json',
 		'tsconfig.json',
+		// Build output and tool state, regenerated on every build or test run.
+		'assets/**',
+		'test-results/**',
+		'.mimosa/**',
 	]),
 	{
 		languageOptions: {

@@ -1,0 +1,134 @@
+# 02　从文件列表和链接打开
+
+[总入口](README.md) · [上一步](01-setup.md) · [下一章](03-save.md)
+
+先完成一种格式从点击到关闭的最短路径。只注册已实现或正在开发并明确显示状态的格式。最终登记以下清单。
+
+## 02.1　一个入口识别全部格式
+
+| 处理方式 | 小写扩展名，不带点 |
+| --- | --- |
+| 纯文本 | `txt log` |
+| 代码，仍走普通文本 | `js jsx mjs cjs ts tsx py pyw java c h cpp hpp cc cs go rs rb php swift kt kts scala lua r dart sh bash zsh fish ps1 bat cmd sql css scss less vue svelte json jsonc xml yaml yml toml ini conf` |
+| 网页 | `html htm` |
+| 表格 | `csv`、`xlsx` 分别处理 |
+| 文字和演示 | `docx`、`pptx` 分别处理 |
+| PDF | `pdf` 只登记能力，跳过默认扩展名注册 |
+
+1. 用一张映射表生成格式识别、设置清单、菜单可用性和嵌入匹配。仅对最后一个扩展名转小写。保留路径大小写和全部中文。不要抢占 Markdown、Canvas、图片等已有格式。不要访问库配置目录或库外文件。检查 `TExternalFile`，它也会通过普通文件的类型检查。
+2. 启动先加载并校验设置，再注册文件视图，最后逐个注册可用扩展名。单项调用失败要记录该项冲突并继续其他项，不能移除其他插件的注册。提供文件菜单兜底。用户停用某格式时保存偏好并说明需要重新加载插件，避免使用内部注册表强行解绑。
+3. 一个文件视图继承 `EditableFileView`，由宿主管理当前文件、导航记录和改名。格式库自管模型。统一按字节读取，避免另一个文本基类再启动一套自动保存。开发初期仅让 TXT 显示原文。临时状态不能进入最终验收。
+4. 普通点击、双链 `[[资料/项目.docx]]`、别名和标准 Markdown 链接沿用 Obsidian 路由。不要全局拦截点击。菜单和“在新标签页编辑”才显式创建新标签。无法看到未注册格式时检查“文件与链接”里的全部文件类型显示选项，不能擅自修改用户设置。
+5. 默认 PDF 路由仍打开原生阅读器。文件菜单、活动 PDF 的命令面板和插件提供的文件操作入口都能打开自有编辑页。使用范围检查过的目标页，未给页码时从第一页进入。原生阅读器当前滚动页无法从公开 API 获取时，保留原标签页并提供手动跳页。不要猜内部对象名。
+
+实施接口示意。片段中的工厂、清单和消息处理是需自己实现的胶合代码，不能原样当作独立程序。
+
+```ts
+const viewType = 'anyview-file'
+this.registerView(viewType, leaf => new AnyViewFileView(leaf, services))
+for (const ext of enabledExtensions) {
+    if (ext === 'pdf') continue
+    try {
+        this.registerExtensions([ext], viewType)
+    } catch (error) {
+        services.reportRegistrationFailure(ext, error)
+    }
+}
+```
+
+显式编辑走下列路径。目标先经过 `vault.getFileByPath(file.path) === file`、格式与库内检查。文件菜单由 `registerEvent(workspace.on('file-menu', ...))` 绑定。命令用 `checkCallback`，检查阶段只判断是否可用。
+
+```ts
+const leaf = app.workspace.getLeaf('tab')
+await leaf.setViewState({
+    type: 'anyview-file',
+    active: true,
+    state: { file: file.path, mode: 'edit', page: targetPage },
+})
+await app.workspace.revealLeaf(leaf)
+```
+
+### 第一次接入的可编译样例
+
+下面是一份独立的最小入口，适合从仓库骨架开始验证文件列表、链接和快速切页。如果已有实现，把对应逻辑接入现有代码，不要整份覆盖。它只为小型 UTF-8 样本验证读取和卸载。通过 B01、B02 后，把读取和展示移入公共会话与格式处理器，再引入上方多格式登记，移除样例的单独注册。
+
+```ts
+import { EditableFileView, Plugin, TExternalFile, TFile } from 'obsidian'
+
+const TYPE = 'anyview-file'
+
+class FirstFileView extends EditableFileView {
+    private epoch = 0
+
+    override getViewType() { return TYPE }
+
+    override canAcceptExtension(ext: string) {
+        return ext.toLowerCase() === 'txt'
+    }
+
+    override async onLoadFile(file: TFile) {
+        const run = ++this.epoch
+        const host = this.contentEl
+        host.empty()
+        if (file instanceof TExternalFile || this.app.vault.getFileByPath(file.path) !== file) {
+            host.createEl('p', { text: '仅支持当前库内文件' })
+            return
+        }
+        const status = host.createEl('p', { text: '正在读取' })
+        try {
+            const bytes = await this.app.vault.readBinary(file)
+            if (run !== this.epoch || this.file !== file) return
+            const body = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+            status.remove()
+            host.createEl('pre', { text: body })
+        } catch {
+            if (run === this.epoch) status.setText('读取失败，请检查文件或编码')
+        }
+    }
+
+    override async onUnloadFile(file: TFile) {
+        this.epoch++
+        this.contentEl.empty()
+        await super.onUnloadFile(file)
+    }
+
+    protected override async onClose() {
+        this.epoch++
+        this.contentEl.empty()
+        await super.onClose()
+    }
+}
+
+export default class AnyViewPlugin extends Plugin {
+    override onload() {
+        this.registerView(TYPE, leaf => new FirstFileView(leaf))
+        this.registerExtensions(['txt'], TYPE)
+    }
+}
+```
+
+在没有其他 TXT 处理插件的测试库重新加载，再点击 `中文.txt`。若文字不出现，先检查是否使用了本次构建产物、扩展名是否已被占用、宿主传入的文件是否属于当前库。不要尝试直接调用宿主私有的文件注册表。
+
+## 02.2　文件视图的时序
+
+1. 在 `getViewType` 返回已注册的标识。在 `canAcceptExtension` 对照表判断，PDF 允许这个视图显式处理。不要要求同一扩展名在全局重新注册。
+2. `onOpen` 调用父实现后，在 `contentEl` 下创建唯一根节点、顶部操作栏、内容区、状态区。界面节点用所在窗口的 `ownerDocument` 创建。独立窗口和手机不能假定只有一个全局窗口。
+3. `setState` 先暂存合法模式、页码和缩放，再等待父实现读取文件。`onLoadFile` 只负责开启新任务、请求快照、决定是否获得编辑权、挂载处理器。有些恢复路径会重复调用，按“文件身份＋代号”去重。`getState` 合并父状态，只存文件路径和可序列化的显示偏好，不存正文与未保存草稿。
+4. 文件变化通过库的 `modify / rename / delete` 事件进入统一协调器。改名保持同一身份并更新标题、草稿索引和订阅。父目录改名要同步后代。扩展名换成其他类型时，先保留修改，停止旧格式写入，再请求重新打开。删除后显示文件已移除，禁止普通自动保存重建原路径。
+5. `onUnloadFile` 和 `onClose` 共用幂等清理流程。先停止输入、冻结本次会话、移交保存和恢复，再卸载渲染器。等待需要的父实现。插件卸载时清除自己创建的订阅、后台线程和临时地址，不强拆全部标签页。宿主退出不保证等待异步善后，恢复不能依赖最后一刻的回调。
+
+## 02.3　做一套能在手机操作的界面
+
+- 顶栏左侧文件名与保存状态，右侧“编辑 / 预览”“撤销”“重做”“保存”和更多菜单。更多菜单提供另存、重载、恢复、查看兼容性说明。源码与渲染切换只给 HTML。Office 原生工具条里的保存与撤销接回同一会话。
+- 小于 600 CSS 像素先收起次要操作，保留模式、保存、更多。触控区域建议至少 44×44 CSS 像素。弹层避开软键盘与安全区域。状态区使用 `aria-live="polite"`，错误不能一闪而过。文本与网格内容可独立滚动。深浅主题使用宿主变量，纸张保留文档自身颜色。
+- 初始设置仅含启用格式、自动保存、文本换行、默认嵌入高度、HTTPS 静态资源开关、恢复记录管理。用 `PluginSettingTab.getSettingDefinitions` 提供声明式设置，`loadData/saveData` 只存版本化、经过范围校验的配置。不要把文档字节存进配置。保存设置也要顺序执行。
+- 在焦点属于自有编辑器时处理常用保存与撤销快捷键。优先让引擎处理并接收保存请求。若宿主已处理同一次事件就不再执行。不要注册全应用默认快捷键。手机用可见按钮覆盖相同操作。
+
+## 02.4　验收 B01–B04
+
+- **B01**　从文件列表、两种链接和文件菜单打开带空格及中文的样本，标题与正文匹配。
+- **B02**　快速切换 A→B，让 A 故意晚返回，只显示 B。切到另一个窗口再回来，显示和关闭均正常。
+- **B03**　对同名不同目录的文件分别开页，移动父目录后仍指向正确文件。
+- **B04**　模拟某一类型注册失败，其他类型仍可打开，原生 PDF、Markdown、图片行为不变。
+
+参考 [文件视图与插件 API](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)、[视图生命周期](https://github.com/obsidianmd/obsidian-developer-docs/blob/main/en/Plugins/User%20interface/Views.md) 与 [插件开发指南](https://github.com/obsidianmd/obsidian-developer-docs/blob/main/en/Plugins/Releasing/Plugin%20guidelines.md)。

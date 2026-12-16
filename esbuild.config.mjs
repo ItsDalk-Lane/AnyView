@@ -1,5 +1,6 @@
 import esbuild from 'esbuild';
 import process from 'process';
+import { zipNativeDefaultsPlugin } from './scripts/zip-native-defaults-plugin.mjs';
 import { builtinModules } from 'node:module';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -13,9 +14,8 @@ if you want to view the source, please visit the github repository of this plugi
 
 const prod = process.argv[2] === 'production';
 
-// The plugin folder inside the Scribe test vault. Resolved from
-// ANYVIEW_VAULT_PLUGIN_DIR, or the first non-empty line of .deploy-target
-// (kept out of version control so the build itself stays portable).
+// The plugin folder inside a test vault. Resolved from ANYVIEW_VAULT_PLUGIN_DIR,
+// or the first non-empty line of .deploy-target (kept out of version control).
 async function resolveDeployTarget() {
 	const fromEnv = process.env.ANYVIEW_VAULT_PLUGIN_DIR?.trim();
 	if (fromEnv) return fromEnv;
@@ -31,8 +31,8 @@ const deployTarget = await resolveDeployTarget();
 const deployFiles = ['main.js', 'manifest.json', 'styles.css'];
 
 /**
- * Copies the build output into the test vault after every build, watch-mode
- * rebuilds included, so the vault never drifts from the source tree.
+ * Copies the three delivered files into a test vault after every build, watch-mode
+ * rebuilds included. The community edition has no external assets directory.
  */
 const deployToVault = {
 	name: 'deploy-to-vault',
@@ -84,11 +84,12 @@ const context = await esbuild.context({
 	format: 'cjs',
 	target: 'es2021',
 	logLevel: 'info',
+	loader: { '.css': 'text' },
 	sourcemap: prod ? false : 'inline',
 	treeShaking: true,
 	outfile: 'main.js',
 	minify: prod,
-	plugins: [deployToVault],
+	plugins: [zipNativeDefaultsPlugin(), deployToVault],
 });
 
 if (prod) {
