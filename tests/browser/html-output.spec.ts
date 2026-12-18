@@ -1,7 +1,7 @@
 /**
  * Scribe S13, at the boundary the report was made at: the page with a picture and a script, shown by the display page from
- * the source a tab holds, its script running apart from the note. Its `output` counters count; the name is answered; running
- * again starts over; the source is not touched; a script from outside is never fetched.
+ * the source a tab holds. The community edition runs no script of the page: the picture is shown, the scripts are said to
+ * be not run, the counters stay as the source wrote them, and rendering again shows the same source afresh.
  */
 import { expect, test } from './watch';
 
@@ -38,14 +38,16 @@ const PAGE = `<!doctype html><html><head><title>图文页</title><style>body{fon
 const shown = (selector: string) => `window.__anyviewHarness.htmlText('${selector}')`;
 const click = (selector: string) => `window.__anyviewHarness.htmlClick('${selector}')`;
 
-test('S13.1 the result of the picture page’s script counts, as text and as the output’s value, and the name is answered', async ({ page }) => {
+test('S13.1 the picture page is shown as it is; its scripts are said to be not run, and nothing of them executes', async ({ page }) => {
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	page.on('request', (request) => {
 		if (request.url().includes('evil.example')) errors.push(`unexpected request ${request.url()}`);
 	});
 	await page.goto('/');
-	await page.evaluate((source) => window.__anyviewHarness.createHtmlPreview(source, { '风景.png': '' }), PAGE);
+	// A PNG signature, as the vault's picture: the loader checks the magic bytes and makes a blob of it.
+	const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]).toString('base64');
+	await page.evaluate(([source, image]) => window.__anyviewHarness.createHtmlPreview(source, { '资料/风景.png': image }), [PAGE, png] as [string, string]);
 	// The output is the element it is, with what says what it is the result of; no code sits in an attribute.
 	expect(await page.evaluate(() => window.__anyviewHarness.htmlCount('output#count'))).toBe(1);
 	expect(await page.evaluate(() => window.__anyviewHarness.htmlAttr('#count', 'for'))).toBe('add');
@@ -53,43 +55,41 @@ test('S13.1 the result of the picture page’s script counts, as text and as the
 	expect(await page.evaluate(() => window.__anyviewHarness.htmlAttr('#add', 'onclick'))).toBeNull();
 	expect(await page.evaluate(shown('#count'))).toBe('0');
 	expect(await page.evaluate(shown('#greet'))).toBe('你好，访客');
-	// The page no longer says the element was unknown, and nothing went wrong with the events.
-	const status = await page.evaluate(() => window.__anyviewHarness.htmlStatus());
-	expect(status).not.toContain('未知元素 output');
-	expect(status).not.toContain('output');
+	// The picture is loaded from the vault; the scripts are read out and said to be not run.
+	expect(await page.evaluate(() => window.__anyviewHarness.htmlAttr('img', 'src'))).toMatch(/^blob:/);
+	const diagnostics = await page.evaluate(() => window.__anyviewHarness.htmlDiagnostics());
+	expect(diagnostics.join('\n')).toContain('社区版不执行脚本');
+	expect(diagnostics.join('\n')).not.toContain('未知元素 output');
 
+	// Pressed and typed into: nothing of the page's script answers, for none of it runs.
 	await page.evaluate(click('#add'));
 	await page.evaluate(click('#add'));
-	await expect.poll(() => page.evaluate(shown('#count'))).toBe('2');
-	await expect.poll(() => page.evaluate(shown('#twice'))).toBe('4');
-
-	// The name: typed in the display page, answered by the script.
+	expect(await page.evaluate(shown('#count'))).toBe('0');
+	expect(await page.evaluate(shown('#twice'))).toBe('0');
 	const frame = page.frameLocator('#html-host iframe');
 	await frame.locator('#name').fill('青禾');
-	await expect(frame.locator('#greet')).toHaveText('你好，青禾');
-	await frame.locator('#name').fill('');
 	await expect(frame.locator('#greet')).toHaveText('你好，访客');
 	expect(errors).toEqual([]);
 });
 
-test('S13.2 in the tab, the counters count and start over when the page is run again; the source is not touched', async ({ page }) => {
+test('S13.2 in the tab, the counters stay as the source wrote them; rendering again shows the same source afresh; the source is not touched', async ({ page }) => {
 	await page.goto('/');
 	await page.evaluate((source) => window.__anyviewHarness.createHtmlEditor(source), PAGE);
+	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('预览'));
 	const frame = page.frameLocator('#html-host iframe');
-	// At once, while the page's script is still being started: nothing of what the user does with the page then is dropped.
+	await expect(frame.locator('#count')).toHaveText('0');
+	// The tab is the panes alone: no toolbar, no status row, no diagnostics panel standing in the content.
+	await expect(page.locator('#html-host .anyview-html-toolbar')).toHaveCount(0);
+	await expect(page.locator('#html-host .anyview-html-diagnostics')).toHaveCount(0);
 	await frame.locator('#add').click();
 	await frame.locator('#add').click();
-	await expect(frame.locator('#count')).toHaveText('2');
-	await expect(frame.locator('#twice')).toHaveText('4');
-	const diagnostics = await page.evaluate(() => document.querySelector('#html-host .anyview-html-diagnostics')?.textContent ?? '');
-	expect(diagnostics).not.toContain('脚本请求尚未完成');
-	expect(diagnostics).not.toContain('未知元素');
-	// What the script wrote is shown, not written into the source.
+	await expect(frame.locator('#count')).toHaveText('0');
+	await expect(frame.locator('#twice')).toHaveText('0');
 	expect(await page.evaluate(() => window.__anyviewHarness.htmlEditorChanges())).toBe(0);
 	expect(await page.evaluate(() => window.__anyviewHarness.htmlEditorSource())).toBe(PAGE);
 	expect(await page.evaluate(() => window.__anyviewHarness.htmlEditorSerialize())).toBe(PAGE);
-	// Run again: from the source, as it is.
-	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('重新运行'));
+	// Render again: from the source, as it is.
+	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('重新渲染预览'));
 	await expect(frame.locator('#count')).toHaveText('0');
 	await expect(frame.locator('#twice')).toHaveText('0');
 	await expect(frame.locator('#greet')).toHaveText('你好，访客');

@@ -70,7 +70,9 @@ describe('read-only DOCX preview', () => {
 		const handler = new ReadOnlyOfficeHandler('docx');
 		const display = await handler.preview(snapshot('项目.docx', 'docx', bytes), context(host, warnings));
 		const text = host.textContent ?? '';
-		expect(text).toContain('只读预览');
+		// Read-only is said by the tab's header lock and status bar, not a badge over the content.
+		expect(host.querySelector('.anyview-office-readonly')?.getAttribute('data-readonly')).toBe('true');
+		expect(host.querySelector('.anyview-office-readonly-bar')).toBeNull();
 		expect(text).toContain('计划甲');
 		expect(text).toContain('计划说明：先甲后乙，再核对方向。');
 		expect(text).toContain('第一步');
@@ -157,8 +159,13 @@ describe('read-only XLSX preview', () => {
 		const cells = Array.from(host.querySelectorAll('td'), (cell) => cell.textContent);
 		expect(cells).toContain('华东');
 		expect(cells).toContain('20');
-		expect(host.textContent).toContain('只读预览');
+		expect(host.querySelector('.anyview-office-readonly')?.getAttribute('data-readonly')).toBe('true');
 		expect(host.querySelector('table')).not.toBeNull();
+		// The sheet tabs stand after the content, at the bottom, as a spreadsheet's own do.
+		const root = host.querySelector('.anyview-office-readonly')!;
+		expect(root.lastElementChild?.classList.contains('anyview-xlsx-tabs')).toBe(true);
+		expect(display.statusParts?.()[0]).toBe('只读');
+		expect(display.statusParts?.()[1]).toMatch(/^\d+ 行 × \d+ 列$/);
 		const summaryTab = Array.from(host.querySelectorAll('button')).find((button) => button.textContent === '汇总') as HTMLButtonElement;
 		summaryTab.dispatchEvent(new host.ownerDocument.defaultView!.Event('click'));
 		await waitFor(() => (host.textContent ?? '').includes('销售汇总'));

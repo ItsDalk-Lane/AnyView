@@ -38,9 +38,11 @@ test.describe('a text in an encoding that can only be read (Scribe S09)', () => 
 		await open(page, GB_BYTES);
 		expect(await area(page).inputValue()).toBe(SHOWN);
 		expect(await area(page).evaluate((one: HTMLTextAreaElement) => one.readOnly)).toBe(true);
-		await expect(page.locator('#text-flow-host .anyview-text-readonly-note')).toHaveText('这个编码只能读取，不能修改。可另存为 UTF-8 副本后编辑。');
-		await expect(page.locator('#text-flow-host .anyview-text-copy')).toHaveText('另存为 UTF-8 副本…');
-		await expect(page.locator('#text-flow-host .anyview-text-status')).toContainText('GB18030（只读）');
+		// The tab is the text alone: no toolbar note, no copy button, no bottom status row. The encoding
+		// is reported to the status bar, and the way to a copy is a menu entry.
+		await expect(page.locator('#text-flow-host .anyview-text-toolbar')).toHaveCount(0);
+		await expect(page.locator('#text-flow-host .anyview-text-status')).toHaveCount(0);
+		expect(await page.evaluate(() => window.__anyviewHarness.editorStatus())).toContain('GB18030（只读）');
 		// The status is told how the file was read.
 		expect((await state(page)).events).toContain('warning: 已按 GB18030（只读） 读取，当前编码只能读取，可另存 UTF-8 副本');
 
@@ -50,10 +52,12 @@ test.describe('a text in an encoding that can only be read (Scribe S09)', () => 
 		await page.keyboard.insertText('粘贴的字');
 		expect(await area(page).inputValue()).toBe(SHOWN);
 
-		// The replace bar finds, and does not replace.
-		await page.locator('#text-flow-host button', { hasText: '查找替换' }).click();
+		// The floating find panel finds, and does not replace: ⌥⌘F opens it with the replace row.
+		await area(page).focus();
+		await page.keyboard.press('Control+Alt+f');
+		await expect(page.locator('#text-flow-host .anyview-find-panel')).toBeVisible();
 		await page.locator('#text-flow-host input[type="search"]').fill('中文');
-		await page.locator('#text-flow-host button', { hasText: /^下一个$/ }).click();
+		await page.locator('#text-flow-host button', { hasText: '↓' }).click();
 		const found = await area(page).evaluate((one: HTMLTextAreaElement) => one.value.slice(one.selectionStart, one.selectionEnd));
 		expect(found).toBe('中文');
 		await expect(page.locator('#text-flow-host input[placeholder="替换为"]')).toBeDisabled();
@@ -62,6 +66,8 @@ test.describe('a text in an encoding that can only be read (Scribe S09)', () => 
 		await page.locator('#text-flow-host button', { hasText: /^替换当前$/ }).dispatchEvent('click');
 		await page.locator('#text-flow-host button', { hasText: /^全部替换$/ }).dispatchEvent('click');
 		expect(await area(page).inputValue()).toBe(SHOWN);
+		await page.keyboard.press('Escape');
+		await expect(page.locator('#text-flow-host .anyview-find-panel')).toBeHidden();
 
 		// What a page puts into the control is not the file's: a save puts the text back and says no error.
 		await area(page).evaluate((one: HTMLTextAreaElement) => {
@@ -86,7 +92,8 @@ test.describe('a text in an encoding that can only be read (Scribe S09)', () => 
 		expect(await area(page).inputValue()).toBe(SHOWN);
 		await page.keyboard.press('Control+s');
 		await expect.poll(async () => (await state(page)).events).toContain('copy asked');
-		await page.locator('#text-flow-host .anyview-text-copy').click();
+		// The way to a copy is the editor's own menu entry, as the tab's ⋯ menu carries it.
+		await page.evaluate(() => window.__anyviewHarness.editorMenu('另存为 UTF-8 副本…'));
 		expect((await state(page)).events.filter((one) => one === 'copy asked')).toHaveLength(2);
 	});
 
@@ -109,7 +116,7 @@ test.describe('a text in an encoding that can only be read (Scribe S09)', () => 
 		await open(page, held.files[COPY]!, { path: COPY });
 		expect((await state(page)).copyOnly).toBe(false);
 		expect(await area(page).evaluate((one: HTMLTextAreaElement) => one.readOnly)).toBe(false);
-		await expect(page.locator('#text-flow-host .anyview-text-copy')).toHaveCount(0);
+		expect(await page.evaluate(() => window.__anyviewHarness.editorStatus())).toContain('UTF-8');
 		await area(page).focus();
 		// At the beginning, as the report put its word in.
 		await area(page).evaluate((one: HTMLTextAreaElement) => one.setSelectionRange(0, 0));

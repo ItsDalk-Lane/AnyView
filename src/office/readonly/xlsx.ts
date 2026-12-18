@@ -501,22 +501,24 @@ export async function renderXlsx(snapshot: Snapshot, ctx: Context): Promise<Disp
 	const colLimit = ctx.resourceHost?.mobile ? MAX_COLS_MOBILE : MAX_COLS_DESKTOP;
 	const pkg = await OoxmlPackage.open(snapshot.bytes, 'xlsx', limits);
 	const hostDoc = documentOf(ctx.host);
-	const chrome = createReadonlyChrome(ctx.host, 'Excel 工作簿');
+	const chrome = createReadonlyChrome(ctx.host);
 	const abort = new AbortController();
 	try {
 		const info = await loadSheets(pkg);
 		const sharedDoc = info.sharedPart && pkg.hasPart(info.sharedPart) ? await pkg.readXml(info.sharedPart) : null;
 		const shared = sharedStringsOf(sharedDoc ? rootOf(sharedDoc) : null);
 		const styles = await loadStyles(pkg, info.stylesPart);
+		const viewport = element(hostDoc, 'div', { cls: 'anyview-xlsx-sheet-host', parent: chrome.body });
+		// The sheet tabs stand at the bottom, thin, as a spreadsheet's own do.
 		const tabs = element(hostDoc, 'div', {
 			cls: 'anyview-xlsx-tabs',
 			attr: { role: 'tablist', 'aria-label': '工作表' },
 			parent: chrome.root,
 		});
-		const meta = element(hostDoc, 'div', { cls: 'anyview-xlsx-meta', parent: chrome.body });
-		const viewport = element(hostDoc, 'div', { cls: 'anyview-xlsx-sheet-host', parent: chrome.body });
 		const buttons: HTMLButtonElement[] = [];
 		let generation = 0;
+		let currentSize = { rows: 0, columns: 0 };
+		let statusListener: (() => void) | null = null;
 
 		const showSheet = async (index: number): Promise<void> => {
 			const run = ++generation;
@@ -525,19 +527,14 @@ export async function renderXlsx(snapshot: Snapshot, ctx: Context): Promise<Disp
 				button.setAttribute('aria-selected', String(at === index));
 			});
 			clear(viewport);
-			clear(meta);
 			const infoSheet = info.sheets[index];
 			if (!infoSheet) return;
-			element(hostDoc, 'span', { cls: 'anyview-muted', text: `工作表：${infoSheet.name}`, parent: meta });
 			try {
 				const parsed = await parseSheet(pkg, infoSheet.part, shared, styles, info.date1904, rowLimit, colLimit);
 				if (run !== generation || abort.signal.aborted) return;
 				const { sheet, truncatedRows, truncatedCols } = parsed;
-				element(hostDoc, 'span', {
-					cls: 'anyview-muted',
-					text: `共 ${sheet.maxRow} 行 × ${Math.max(1, sheet.maxCol)} 列`,
-					parent: meta,
-				});
+				currentSize = { rows: sheet.maxRow, columns: Math.max(1, sheet.maxCol) };
+				statusListener?.();
 				const colCount = Math.max(1, Math.min(colLimit, sheet.maxCol));
 				const scroll = element(hostDoc, 'div', { cls: 'anyview-xlsx-scroll', parent: viewport });
 				const table = element(hostDoc, 'table', { cls: 'anyview-xlsx-table', parent: scroll });
@@ -622,11 +619,19 @@ export async function renderXlsx(snapshot: Snapshot, ctx: Context): Promise<Disp
 		await showSheet(0);
 		if (abort.signal.aborted) throw new AppError('cancelled', '显示已取消');
 		pkg.warnings.forEach((warning) => ctx.warn(warning));
-		showWarnings(chrome.footer, pkg.warnings);
-		return new SimpleReadonlyDisplay(chrome.root, () => {
+		showWarnings(chrome.root, pkg.warnings);
+		const base = new SimpleReadonlyDisplay(chrome.root, () => {
 			abort.abort();
 			pkg.dispose();
 		});
+		return {
+			dispose: () => base.dispose(),
+			resize: () => base.resize(),
+			statusParts: () => ['只读', `${currentSize.rows} 行 × ${currentSize.columns} 列`],
+			onStatusChange: (fn: () => void) => {
+				statusListener = fn;
+			},
+		};
 	} catch (error) {
 		abort.abort();
 		pkg.dispose();

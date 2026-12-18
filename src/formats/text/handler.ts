@@ -79,7 +79,8 @@ export class TextHandler implements Handler {
 			readOnly: !decoded.canEncode,
 			code: isCodePath(file.path),
 			changed,
-			wrap: isCodePath(file.path) ? false : true,
+			// The setting says what plain text does; code keeps its lines as they are until the user asks for wrapping.
+			wrap: isCodePath(file.path) ? false : ctx.textWrap ?? true,
 			signal: ctx.signal,
 		});
 		return editor;

@@ -17,6 +17,8 @@ import { ObsidianVaultPort, identityMap } from './host/vault-adapter';
 import { AnyViewFileView } from './host/view';
 import { VIEW_TYPE, openFileInAnyView } from './host/open';
 import { AnyViewSettingTab, DEFAULT_SETTINGS, normalizeSettings, type AnyViewSettings } from './host/settings';
+import { ConfirmModal } from './host/open';
+import { duplicateExtensionFix, type ExtensionFix } from './core/vault';
 import { AnyViewEmbeds } from './host/embeds';
 import { TextHandler } from './formats/text/handler';
 import { CsvHandler } from './formats/csv/handler';
@@ -35,6 +37,8 @@ export default class AnyViewPlugin extends Plugin {
 	private readonly registrationFailures = new Map<string, string>();
 	private readonly handlers = new Map<Format, Handler>();
 	private readonly savedListeners = new Set<(path: string, hash: string) => void>();
+	private statusEl: HTMLElement | null = null;
+	private readonly viewStatus = new Map<AnyViewFileView, string>();
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -78,6 +82,134 @@ export default class AnyViewPlugin extends Plugin {
 				return true;
 			},
 		});
+		this.addCommand({
+			id: 'save',
+			name: '保存',
+			checkCallback: (checking) => {
+				const view = this.activeAnyView();
+				if (!view) return false;
+				if (!checking) void view.saveNow();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: 'undo',
+			name: '撤销',
+			checkCallback: (checking) => {
+				const view = this.activeAnyView();
+				if (!view) return false;
+				if (!checking) void view.runHistory('undo');
+				return true;
+			},
+		});
+		this.addCommand({
+			id: 'redo',
+			name: '重做',
+			checkCallback: (checking) => {
+				const view = this.activeAnyView();
+				if (!view) return false;
+				if (!checking) void view.runHistory('redo');
+				return true;
+			},
+		});
+		this.addCommand({
+			id: 'find',
+			name: '查找',
+			hotkeys: [{ modifiers: ['Mod'], key: 'f' }],
+			checkCallback: (checking) => {
+				const view = this.activeAnyView();
+				if (!view) return false;
+				if (!checking) view.openFind(false);
+				return true;
+			},
+		});
+		this.addCommand({
+			id: 'replace',
+			name: '替换',
+			hotkeys: [{ modifiers: ['Mod', 'Alt'], key: 'f' }],
+			checkCallback: (checking) => {
+				const view = this.activeAnyView();
+				if (!view) return false;
+				if (!checking) view.openFind(true);
+				return true;
+			},
+		});
+		this.addCommand({
+			id: 'fix-duplicate-extensions',
+			name: '修复重复扩展名',
+			callback: () => void this.fixDuplicateExtensions(),
+		});
+		// The status bar item is shared: it shows the active AnyView tab's own report, and nothing for other tabs.
+		if (!Platform.isMobile) {
+			this.statusEl = this.addStatusBarItem();
+			this.statusEl.addClass('anyview-statusbar');
+			this.statusEl.setAttribute('aria-live', 'polite');
+			this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.refreshStatusBar()));
+			this.registerEvent(this.app.workspace.on('layout-change', () => this.refreshStatusBar()));
+		}
+	}
+
+	/** The AnyView tab the user is in, when there is one. */
+	activeAnyView(): AnyViewFileView | null {
+		const view = this.app.workspace.getActiveViewOfType(AnyViewFileView);
+		return view ?? null;
+	}
+
+	/** A view reports what its status bar shows; it is displayed only while that view is the active one. */
+	setViewStatus(view: AnyViewFileView, text: string): void {
+		if (text) this.viewStatus.set(view, text);
+		else this.viewStatus.delete(view);
+		this.refreshStatusBar();
+	}
+
+	private refreshStatusBar(): void {
+		if (!this.statusEl) return;
+		const view = this.activeAnyView();
+		const text = view ? (this.viewStatus.get(view) ?? view.statusText()) : '';
+		this.statusEl.textContent = text;
+		this.statusEl.style.display = text ? '' : 'none';
+	}
+
+	/**
+	 * Files whose names carry the same extension twice or more — what an older build's rename produced —
+	 * are listed for the user to confirm before anything is renamed. Nothing is renamed without that confirmation.
+	 */
+	private async fixDuplicateExtensions(): Promise<void> {
+		const fixes: ExtensionFix[] = [];
+		for (const file of this.app.vault.getFiles()) {
+			const fix = duplicateExtensionFix(file.path);
+			if (!fix) continue;
+			if (this.app.vault.getAbstractFileByPath(fix.to)) {
+				new Notice(`跳过 ${file.path}：目标 ${fix.to} 已存在`, 6000);
+				continue;
+			}
+			fixes.push(fix);
+		}
+		if (fixes.length === 0) {
+			new Notice('没有发现重复扩展名的文件');
+			return;
+		}
+		const list = fixes.map((fix) => `${fix.from} → ${fix.to}`).join('\n');
+		new ConfirmModal(
+			this.app,
+			'修复重复扩展名',
+			`以下 ${fixes.length} 个文件的扩展名重复了，将各去掉多余的部分：\n${list}`,
+			`改名 ${fixes.length} 个文件`,
+			() => void (async () => {
+				let done = 0;
+				for (const fix of fixes) {
+					const file = this.app.vault.getFileByPath(fix.from);
+					if (!file || this.app.vault.getAbstractFileByPath(fix.to)) continue;
+					try {
+						await this.app.vault.rename(file, fix.to);
+						done++;
+					} catch (error) {
+						new Notice(`改名失败：${fix.from}。${error instanceof Error ? error.message : ''}`, 8000);
+					}
+				}
+				new Notice(`已修复 ${done} 个文件名`);
+			})(),
+		).open();
 	}
 
 	onunload(): void {

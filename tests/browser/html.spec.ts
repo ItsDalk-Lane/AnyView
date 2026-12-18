@@ -207,12 +207,13 @@ test('06.3 a control an input method is composing into is not overwritten while 
 test('06.1 the HTML tab keeps one source for both panes, follows it after input settles, and has a movable divider', async ({ page }) => {
 	await page.goto('/');
 	const run = <T>(fn: () => T) => page.evaluate(fn);
-	const source = (text: string) => `<p id="t">${text}</p><script>document.querySelector('#t').setAttribute('data-ran', 'yes')</script>\n`;
+	const source = (text: string) => `<p id="t">${text}</p>\n`;
 	await page.evaluate((html) => window.__anyviewHarness.createHtmlEditor(html), source('one'));
-	// The static page shows first; the script's change follows once it has run.
-	await expect.poll(() => run(() => window.__anyviewHarness.htmlAttr('#t', 'data-ran'))).toBe('yes');
-	expect(await run(() => window.__anyviewHarness.htmlText('#t'))).toBe('one');
+	// The tab opens on the source alone; the split is chosen from the ⋯ menu, and the static page shows there.
+	expect(await run(() => window.__anyviewHarness.htmlEditorMode())).toBe('源码');
+	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('并排'));
 	expect(await run(() => window.__anyviewHarness.htmlEditorMode())).toBe('并排');
+	await expect.poll(() => run(() => window.__anyviewHarness.htmlText('#t'))).toBe('one');
 	expect(await run(() => window.__anyviewHarness.htmlEditorSource())).toBe(source('one'));
 
 	// A source change is reported once; the preview follows it once the input settles.
@@ -247,7 +248,7 @@ test('06.1 the HTML tab keeps one source for both panes, follows it after input 
 	const narrow = await widths();
 	expect(narrow.source).toBeGreaterThan(1100 * 0.14);
 
-	// Source-only pauses the run: the hidden preview keeps its last page.
+	// Source-only pauses the refresh: the hidden preview keeps its last page.
 	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('源码'));
 	expect(await run(() => window.__anyviewHarness.htmlEditorMode())).toBe('源码');
 	expect((await widths()).preview).toBe(0);
@@ -257,12 +258,10 @@ test('06.1 the HTML tab keeps one source for both panes, follows it after input 
 	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('预览'));
 	await expect.poll(() => run(() => window.__anyviewHarness.htmlText('#t'))).toBe('three');
 	expect((await widths()).source).toBe(0);
-	// Stopping ends the script run; running again shows the same source afresh.
-	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('停止脚本'));
-	await expect.poll(() => run(() => window.__anyviewHarness.htmlStatus())).toMatch(/停止/);
-	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('重新运行'));
-	await expect.poll(() => run(() => window.__anyviewHarness.htmlStatus())).toMatch(/已运行/);
-	expect(await run(() => window.__anyviewHarness.htmlAttr('#t', 'data-ran'))).toBe('yes');
+	// Rendering again shows the same source afresh; the community edition runs no script of the page.
+	await page.evaluate((html) => window.__anyviewHarness.htmlEditorReplace(html), source('four'));
+	await page.evaluate(() => window.__anyviewHarness.htmlEditorClick('重新渲染预览'));
+	await expect.poll(() => run(() => window.__anyviewHarness.htmlText('#t'))).toBe('four');
 	await page.evaluate(() => window.__anyviewHarness.htmlEditorDispose());
 });
 

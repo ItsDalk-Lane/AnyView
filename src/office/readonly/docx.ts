@@ -668,7 +668,7 @@ export async function renderDocx(snapshot: Snapshot, ctx: Context): Promise<Disp
 	const limits = ctx.resourceHost?.mobile ? MOBILE_LIMITS : DESKTOP_LIMITS;
 	const pkg = await OoxmlPackage.open(snapshot.bytes, 'docx', limits);
 	const hostDoc = documentOf(ctx.host);
-	const chrome = createReadonlyChrome(ctx.host, 'Word 文档');
+	const chrome = createReadonlyChrome(ctx.host);
 	try {
 		const docPart = pkg.mainPart;
 		const documentDoc = await pkg.readXml(docPart);
@@ -724,7 +724,7 @@ export async function renderDocx(snapshot: Snapshot, ctx: Context): Promise<Disp
 		await renderBlocks(renderCtx, article, body);
 		if (footerPart) await renderStory(renderCtx, chrome.body, footerPart, 'anyview-docx-footer');
 		pkg.warnings.forEach((warning) => ctx.warn(warning));
-		showWarnings(chrome.footer, pkg.warnings);
+		showWarnings(chrome.root, pkg.warnings);
 		return new SimpleReadonlyDisplay(chrome.root, () => {
 			pkg.dispose();
 		});

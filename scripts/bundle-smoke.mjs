@@ -12,10 +12,12 @@ import { pathToFileURL } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { zipNativeDefaultsPlugin } from './zip-native-defaults-plugin.mjs';
 
+// Read-only is said by the tab's header lock and status bar, not a badge over the content:
+// the shell marks itself with data-readonly, and the content is the document alone.
 const SAMPLES = [
-	{ file: '项目.docx', kind: 'docx', expects: ['只读预览', '计划甲', '合并标题', '内测'] },
-	{ file: '销量.xlsx', kind: 'xlsx', expects: ['只读预览', '华东', '20'] },
-	{ file: '演示.pptx', kind: 'pptx', expects: ['只读预览', '甲'] },
+	{ file: '项目.docx', kind: 'docx', expects: ['计划甲', '合并标题', '内测'] },
+	{ file: '销量.xlsx', kind: 'xlsx', expects: ['华东', '20'] },
+	{ file: '演示.pptx', kind: 'pptx', expects: ['甲'] },
 ];
 
 /** What must not be in the bundled package either: the delivery check looks for it in main.js, this in the package alone. */
@@ -67,8 +69,11 @@ export async function bundleSmoke() {
 			for (const expected of sample.expects) {
 				if (!text.includes(expected)) problems.push(`${sample.file}: the bundled preview does not show "${expected}"`);
 			}
+			if (host.querySelector('.anyview-office-readonly')?.getAttribute('data-readonly') !== 'true') {
+				problems.push(`${sample.file}: the bundled preview is not marked read-only`);
+			}
 			display.dispose();
-			if ((host.textContent ?? '').includes('只读预览')) problems.push(`${sample.file}: the bundled preview left its content after being disposed`);
+			if ((host.textContent ?? '').includes(sample.expects[0])) problems.push(`${sample.file}: the bundled preview left its content after being disposed`);
 		}
 	} catch (error) {
 		problems.push(`the bundled read-only preview could not be run: ${error instanceof Error ? error.message : String(error)}`);

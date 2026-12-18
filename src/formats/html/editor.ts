@@ -1,4 +1,4 @@
-import type { Candidate, Context, EditSession } from '../../core/contracts';
+import type { Candidate, Context, EditSession, EditorMenuItem } from '../../core/contracts';
 import { element, documentOf } from '../../core/dom';
 import { TextEditor } from '../text/editor';
 import type { DecodedText } from '../../core/text';
@@ -19,13 +19,14 @@ export class HtmlEditor implements EditSession {
 	private readonly previewHost: HTMLElement;
 	private readonly sourceEditor: TextEditor;
 	private readonly preview: HtmlPreview;
-	private readonly statusEl: HTMLElement;
-	private readonly modeButtons: Record<ViewMode, HTMLButtonElement>;
-	private mode: ViewMode = 'split';
+	private mode: ViewMode = 'source';
 	/** How much of the width the source takes in the split view, in percent. */
 	private sourceShare = 50;
 	private timer: number | null = null;
 	private disposed = false;
+	private diagnosticsBanner: HTMLElement | null = null;
+	private readonly ctx: Context;
+	private statusListener: (() => void) | null = null;
 
 	constructor(options: {
 		host: HTMLElement;
@@ -36,21 +37,11 @@ export class HtmlEditor implements EditSession {
 		mobile: boolean;
 	}) {
 		this.host = options.host;
+		this.ctx = options.ctx;
 		this.host.classList.add('anyview-html');
 		const doc = documentOf(this.host);
-		const bar = element(doc, 'div', { cls: 'anyview-html-toolbar', parent: this.host });
-		this.modeButtons = {
-			source: element(doc, 'button', { text: '源码', cls: 'anyview-button', parent: bar }),
-			preview: element(doc, 'button', { text: '预览', cls: 'anyview-button', parent: bar }),
-			split: element(doc, 'button', { text: '并排', cls: 'anyview-button', parent: bar }),
-		};
-		for (const mode of ['source', 'preview', 'split'] as ViewMode[]) {
-			this.modeButtons[mode].addEventListener('click', () => this.setMode(mode), {
-				signal: options.ctx.signal,
-			});
-		}
-		this.statusEl = element(doc, 'div', { cls: 'anyview-status anyview-html-status', parent: this.host });
-		this.statusEl.setAttribute('aria-live', 'polite');
+		// The panes are the whole tab: source ⇄ preview is the header icon, split is in the ⋯ menu,
+		// and what the preview reports appears only when it needs a decision.
 		const panes = element(doc, 'div', { cls: 'anyview-html-panes', parent: this.host });
 		this.panes = panes;
 		this.sourceHost = element(doc, 'div', { cls: 'anyview-html-source', parent: panes });
@@ -80,20 +71,82 @@ export class HtmlEditor implements EditSession {
 			readOnly: !options.decoded.canEncode,
 			code: false,
 			changed: sourceChanged,
-			wrap: true,
+			wrap: options.ctx.textWrap ?? true,
 			signal: options.ctx.signal,
 		});
 		this.preview = new HtmlPreview(this.previewHost, {
 			ctx: options.ctx,
 			basePath: options.basePath,
 			mobile: options.mobile,
-			onStatus: (message, tone) => {
-				this.statusEl.textContent = message;
-				if (tone === 'muted') this.statusEl.removeAttribute('data-tone');
-				else this.statusEl.setAttribute('data-tone', tone);
-			},
+			onDiagnostics: (lines) => this.showDiagnosticsBanner(lines),
 		});
-		this.setMode(options.mobile ? 'preview' : 'split');
+		this.setMode(options.mobile ? 'preview' : 'source');
+	}
+
+	/** Blocked or missing resources are a decision waiting: a thin banner above the panes, with the details one click away. */
+	private showDiagnosticsBanner(lines: string[]): void {
+		this.diagnosticsBanner?.remove();
+		this.diagnosticsBanner = null;
+		if (lines.length === 0) return;
+		const doc = documentOf(this.host);
+		const box = element(doc, 'div', { cls: 'anyview-banner anyview-html-diag-banner' });
+		this.host.insertBefore(box, this.panes);
+		const first = lines[0] ?? '';
+		element(doc, 'span', {
+			text: lines.length === 1 ? first : `${first}（另有 ${lines.length - 1} 条诊断）`,
+			parent: box,
+		});
+		const view = element(doc, 'button', { text: '查看诊断', cls: 'anyview-button', parent: box });
+		view.addEventListener('click', () => this.showDiagnostics(), { signal: this.ctx.signal });
+		this.diagnosticsBanner = box;
+	}
+
+	/** The diagnostics as they are now, said where a warning is said. */
+	private showDiagnostics(): void {
+		const lines = this.preview.diagnostics();
+		this.ctx.warn(lines.length > 0 ? lines.join('\n') : '没有诊断信息');
+	}
+
+	/** Source ⇄ preview, asked for from the header icon. */
+	toggleMode(): void {
+		this.setMode(this.mode === 'source' ? 'preview' : 'source');
+	}
+
+	/** Which pane is shown, for the header icon. */
+	currentMode(): ViewMode {
+		return this.mode;
+	}
+
+	menuItems(): EditorMenuItem[] {
+		return [
+			{ title: '源码视图', icon: 'code', checked: this.mode === 'source', run: () => this.setMode('source') },
+			{ title: '预览', icon: 'eye', checked: this.mode === 'preview', run: () => this.setMode('preview') },
+			{ title: '并排', icon: 'columns-2', checked: this.mode === 'split', run: () => this.setMode('split') },
+			{ title: '查找…', icon: 'search', run: () => this.sourceEditor.openFind(false) },
+			{ title: '替换…', icon: 'replace', run: () => this.sourceEditor.openFind(true) },
+			{ title: '重新渲染预览', icon: 'refresh-cw', run: () => { void this.runPreview(); } },
+			{ title: '查看诊断', icon: 'info', run: () => this.showDiagnostics() },
+		];
+	}
+
+	openFind(replace = false): void {
+		if (this.mode === 'preview') this.setMode('source');
+		this.sourceEditor.openFind(replace);
+	}
+
+	diagnostics(): string[] {
+		return this.preview.diagnostics();
+	}
+
+	onStatusChange(fn: () => void): void {
+		this.statusListener = fn;
+		this.sourceEditor.onStatusChange(fn);
+	}
+
+	statusParts(): string[] {
+		const parts = this.sourceEditor.statusParts();
+		parts.push(this.mode === 'source' ? '源码' : this.mode === 'preview' ? '预览' : '并排');
+		return parts;
 	}
 
 	/**
@@ -148,16 +201,13 @@ export class HtmlEditor implements EditSession {
 		this.host.classList.toggle('anyview-html-source-only', mode === 'source');
 		this.host.classList.toggle('anyview-html-preview-only', mode === 'preview');
 		this.host.classList.toggle('anyview-html-split', mode === 'split');
-		for (const [key, button] of Object.entries(this.modeButtons)) {
-			button.setAttribute('aria-pressed', String(key === mode));
-		}
 		if (mode === 'source') {
 			this.clearTimer();
 			// The preview keeps its page but is hidden; nothing in it runs that would need pausing.
-			this.statusEl.textContent = '源码模式：预览已隐藏';
 		} else {
 			void this.runPreview();
 		}
+		this.statusListener?.();
 	}
 
 	private schedulePreview(): void {
@@ -192,6 +242,11 @@ export class HtmlEditor implements EditSession {
 
 	serialize(): Promise<Candidate> {
 		return this.sourceEditor.serialize();
+	}
+
+	/** The tab's ⌘S: the source editor's own save wire. */
+	setSaveRequested(fn: () => void): void {
+		this.sourceEditor.setSaveRequested(fn);
 	}
 
 	/** Asked for when the user chooses to save the page as a copy, as the source editor's own control does. */

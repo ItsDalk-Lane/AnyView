@@ -127,7 +127,9 @@ test.describe('Scribe S05: sorting a file whose last record has no line ending',
 		await toolbar(page, '升序');
 		// Shown in the order asked for: the first row is the fifth record, 袋, with 10.
 		expect((await page.evaluate(() => window.__anyviewHarness.csvPage())).first).toBe(5);
-		expect(await page.evaluate(() => document.querySelector('#csv-host .anyview-csv-status')?.textContent ?? '')).toContain('待应用排序：第 5 列升序');
+		expect(await page.evaluate(() => window.__anyviewHarness.csvStatus())).toContain('待应用排序：第 5 列升序');
+		// The order asked for is a decision waiting: a thin banner says it, with the way to write it.
+		await expect(page.locator('#csv-host .anyview-csv-sort-banner')).toContainText('尚未写入文件');
 		expect(await page.evaluate(() => window.__anyviewHarness.csvFlowState())).toMatchObject({ dirty: false, disk: SALES });
 		await toolbar(page, '将排序写入文件');
 		expect(await cell(page, 1, 1)).toBe('袋');

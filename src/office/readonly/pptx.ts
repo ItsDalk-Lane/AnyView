@@ -676,7 +676,7 @@ export async function renderPptx(snapshot: Snapshot, ctx: Context): Promise<Disp
 	const limits = ctx.resourceHost?.mobile ? MOBILE_LIMITS : DESKTOP_LIMITS;
 	const pkg = await OoxmlPackage.open(snapshot.bytes, 'pptx', limits);
 	const hostDoc = documentOf(ctx.host);
-	const chrome = createReadonlyChrome(ctx.host, 'PowerPoint 演示');
+	const chrome = createReadonlyChrome(ctx.host);
 	const abort = new AbortController();
 	let scaleObserver: ResizeObserver | null = null;
 	try {
@@ -725,12 +725,14 @@ export async function renderPptx(snapshot: Snapshot, ctx: Context): Promise<Disp
 		}
 		const theme = await loadTheme(pkg, masterPart);
 
+		// The pager floats at the bottom of the preview, appearing on hover or focus; ← → step the pages.
+		// It hangs on the shell, not the scrolling stage, so it stays in view whatever page is shown.
+		const stage = element(hostDoc, 'div', { cls: 'anyview-pptx-stage', parent: chrome.body });
 		const nav = element(hostDoc, 'div', { cls: 'anyview-pptx-nav', parent: chrome.root });
-		const prev = element(hostDoc, 'button', { text: '上一页', cls: 'anyview-button', attr: { type: 'button' }, parent: nav });
+		const prev = element(hostDoc, 'button', { text: '‹', cls: 'anyview-pptx-page-button', attr: { type: 'button' }, parent: nav });
 		const pageLabel = element(hostDoc, 'span', { cls: 'anyview-pptx-page-label', parent: nav });
 		pageLabel.setAttribute('aria-live', 'polite');
-		const next = element(hostDoc, 'button', { text: '下一页', cls: 'anyview-button', attr: { type: 'button' }, parent: nav });
-		const stage = element(hostDoc, 'div', { cls: 'anyview-pptx-stage', parent: chrome.body });
+		const next = element(hostDoc, 'button', { text: '›', cls: 'anyview-pptx-page-button', attr: { type: 'button' }, parent: nav });
 		const slideEl = element(hostDoc, 'div', { cls: 'anyview-pptx-slide', parent: stage });
 		css(slideEl, {
 			'aspect-ratio': `${cx} / ${cy}`,
@@ -793,12 +795,18 @@ export async function renderPptx(snapshot: Snapshot, ctx: Context): Promise<Disp
 		}, { signal: abort.signal });
 		slideEl.setAttribute('tabindex', '0');
 		slideEl.setAttribute('role', 'group');
-		slideEl.setAttribute('aria-label', '幻灯片只读预览');
+		const slideLabel = element(hostDoc, 'span', {
+			cls: 'anyview-visually-hidden',
+			text: '幻灯片只读预览',
+			attr: { id: `anyview-pptx-label-${Math.random().toString(36).slice(2, 9)}` },
+			parent: chrome.root,
+		});
+		slideEl.setAttribute('aria-labelledby', slideLabel.id);
 
 		await renderPage(1);
 		if (abort.signal.aborted) throw new AppError('cancelled', '显示已取消');
 		pkg.warnings.forEach((warning) => ctx.warn(warning));
-		showWarnings(chrome.footer, pkg.warnings);
+		showWarnings(chrome.root, pkg.warnings);
 
 		const paging: Paging = {
 			get pageCount() {
@@ -813,6 +821,7 @@ export async function renderPptx(snapshot: Snapshot, ctx: Context): Promise<Disp
 		};
 		const display: Display = {
 			paging,
+			statusParts: () => ['只读', `第 ${current} / ${slides.length} 页`],
 			resize() {
 				updateScale();
 			},

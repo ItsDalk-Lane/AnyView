@@ -9,6 +9,7 @@ import { TextHandler } from '../../src/formats/text/handler';
 import { decodeOrThrow } from '../../src/formats/shared/decode';
 import type { DecodedText } from '../../src/core/text';
 import { HtmlPreview } from '../../src/formats/html/preview';
+import { HtmlEditor } from '../../src/formats/html/editor';
 import { HtmlHandler } from '../../src/formats/html/handler';
 import { CsvEditor } from '../../src/formats/csv/editor';
 import { CsvModel } from '../../src/formats/csv/model';
@@ -145,6 +146,9 @@ type Harness = {
 	editorRedo(): Promise<void>;
 	editorFlush(): Promise<void>;
 	editorBytes(): Promise<number[]>;
+	/** What the text reports for the tab's status bar. */
+	editorStatus(): string;
+	editorMenu(label: string): void;
 	editorDispose(): void;
 	type(text: string): void;
 	createHtmlPreview(source: string, resources?: Record<string, string>): Promise<void>;
@@ -155,13 +159,16 @@ type Harness = {
 	htmlAttr(selector: string, name: string): string | null;
 	htmlCount(selector: string): number;
 	htmlStatus(): string;
+	/** The diagnostics the preview reports now: what was blocked or missing, and what scripts were not run. */
+	htmlDiagnostics(): string[];
 	htmlDispose(): void;
 	/** Opens an HTML file for editing, as its own tab does. */
 	createHtmlEditor(source: string, options?: { mobile?: boolean }): Promise<void>;
 	htmlEditorSource(): string;
 	htmlEditorReplace(text: string): void;
+	/** Chooses a view mode through the editor's own ⋯ menu entry, as the tab does. */
 	htmlEditorClick(label: string): void;
-	/** The view mode whose button is pressed. */
+	/** The view mode in use. */
 	htmlEditorMode(): string;
 	htmlEditorChanges(): number;
 	htmlEditorSerialize(): Promise<string>;
@@ -172,7 +179,10 @@ type Harness = {
 	csvCell(record: number, column: number): string;
 	csvEdit(record: number, column: number, value: string): void;
 	csvClick(record: number, column: number): void;
+	/** Runs one of the grid's commands through the editor's own menu entries, as the tab's ⋯ menu does. */
 	csvToolbar(label: string): void;
+	/** What the grid reports for the tab's status bar. */
+	csvStatus(): string;
 	csvFilter(column: number, query: string): void;
 	csvPaste(record: number, column: number, text: string): void;
 	csvSerialize(): Promise<string>;
@@ -1216,6 +1226,15 @@ window.__anyviewHarness = {
 		const candidate = await editor?.serialize();
 		return candidate ? [...candidate.bytes] : [];
 	},
+	editorStatus() {
+		return (editor ?? textFlow?.editor)?.statusParts?.().join(' · ') ?? '';
+	},
+	/** Runs one of the text editor's ⋯ menu entries, as the tab's own menu does. */
+	editorMenu(label: string) {
+		const item = (editor ?? textFlow?.editor)?.menuItems?.().find((one) => one.title === label);
+		if (!item) throw new Error(`missing menu entry ${label}`);
+		item.run();
+	},
 	editorDispose() {
 		editor?.dispose();
 		editor = null;
@@ -1292,6 +1311,9 @@ window.__anyviewHarness = {
 	htmlStatus() {
 		return htmlHost?.querySelector('.anyview-status')?.textContent ?? '';
 	},
+	htmlDiagnostics() {
+		return htmlPreview?.diagnostics() ?? [];
+	},
 	htmlDispose() {
 		htmlPreview?.dispose();
 		htmlPreview = null;
@@ -1332,13 +1354,14 @@ window.__anyviewHarness = {
 		area.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
 	},
 	htmlEditorClick(label: string) {
-		const button = Array.from(htmlHost?.querySelectorAll<HTMLButtonElement>('.anyview-html-toolbar button') ?? [])
-			.find((node) => node.textContent === label);
-		if (!button) throw new Error(`HTML toolbar button "${label}" missing`);
-		button.click();
+		const editor = htmlEditorSession as HtmlEditor | null;
+		const item = editor?.menuItems().find((one) => one.title === label || (label === '源码' && one.title === '源码视图'));
+		if (!item) throw new Error(`HTML menu entry "${label}" missing`);
+		item.run();
 	},
 	htmlEditorMode() {
-		return htmlHost?.querySelector('.anyview-html-toolbar button[aria-pressed="true"]')?.textContent ?? '';
+		const mode = (htmlEditorSession as HtmlEditor | null)?.currentMode();
+		return mode === 'source' ? '源码' : mode === 'preview' ? '预览' : mode === 'split' ? '并排' : '';
 	},
 	htmlEditorChanges() {
 		return htmlChangeCount;
@@ -1400,10 +1423,13 @@ window.__anyviewHarness = {
 		cell.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 	},
 	csvToolbar(label: string) {
-		const buttons = Array.from(csvHost?.querySelectorAll('button') ?? []);
-		const button = buttons.find((item) => item.textContent === label);
-		if (!button) throw new Error(`missing toolbar ${label}`);
-		button.click();
+		const aliases: Record<string, string> = { 升序: '按此列升序（仅显示）', 降序: '按此列降序（仅显示）' };
+		const item = csvEditor?.menuItems().find((one) => one.title === (aliases[label] ?? label));
+		if (!item) throw new Error(`missing menu entry ${label}`);
+		item.run();
+	},
+	csvStatus() {
+		return csvEditor?.statusParts().join(' · ') ?? '';
 	},
 	csvFilter(column: number, query: string) {
 		const inputs = csvHost?.querySelectorAll('.anyview-csv-filter') ?? [];

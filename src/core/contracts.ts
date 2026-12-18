@@ -59,6 +59,10 @@ export interface Display {
 	whenReady?(): Promise<void>;
 	/** Why nothing can be shown, once that is known; null while all is well or the engine may still come up. */
 	problem?(): string | null;
+	/** The parts shown in the host's status bar: position, size, encoding — what the format itself reports. */
+	statusParts?(): string[];
+	/** Called when what `statusParts` reports has changed, so the host can show it without polling. */
+	onStatusChange?(fn: () => void): void;
 }
 
 export interface EditSession extends Display {
@@ -88,7 +92,24 @@ export interface EditSession extends Display {
 	serialize(): Promise<Candidate>;
 	undo(): Promise<void>;
 	redo(): Promise<void>;
+	/**
+	 * The entries this editor adds to the tab's ⋯ menu, without importing the host's menu type: each
+	 * says its title, its icon, whether it carries a check mark, and what choosing it does.
+	 */
+	menuItems?(): EditorMenuItem[];
+	/** Opens the find panel; with replace, the replace row is shown too. Editors without one do nothing. */
+	openFind?(replace?: boolean): void;
+	/** The lines shown in the diagnostics panel, when the format keeps one. */
+	diagnostics?(): string[];
 }
+
+/** One entry an editor contributes to the tab's ⋯ menu. */
+export type EditorMenuItem = {
+	title: string;
+	icon?: string;
+	checked?: boolean;
+	run(): void;
+};
 
 export interface ResourceHost {
 	readLocal: (path: string) => Promise<Uint8Array | null>;
@@ -100,6 +121,8 @@ export interface Context {
 	host: HTMLElement;
 	signal: AbortSignal;
 	warn(message: string): void;
+	/** Whether plain text wraps its lines, as the user's setting says; code files start unwrapped either way. */
+	textWrap?: boolean;
 	/** Supplied by the host adapter; HTML uses it for declared static assets. */
 	resourceHost?: ResourceHost;
 	/** Lets the user pick an existing vault file; the host supplies the dialog. */

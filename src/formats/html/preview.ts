@@ -1,5 +1,5 @@
 import { AppError, type Context } from '../../core/contracts';
-import { element, documentOf, clear, setText } from '../../core/dom';
+import { element, documentOf, clear } from '../../core/dom';
 import { finalizeCss, sanitizeStylesheet } from './css';
 import { ResourceLoader } from './resource';
 import { sanitizeHtml, type SafeDocument } from './sanitizer';
@@ -9,7 +9,8 @@ export type PreviewOptions = {
 	ctx: Context;
 	basePath: string;
 	mobile: boolean;
-	onStatus?: (message: string, tone: 'muted' | 'warning' | 'error' | 'success') => void;
+	/** Called with the diagnostics of each update: an empty list means the page needs nothing of the user. */
+	onDiagnostics?: (lines: string[]) => void;
 };
 
 type Prepared = {
@@ -37,31 +38,26 @@ export function scriptNotice(safe: Pick<SafeDocument, 'scripts' | 'handlers'>): 
  */
 export class HtmlPreview {
 	private readonly wrapper: HTMLElement;
-	private readonly statusEl: HTMLElement;
-	private readonly diagnosticsEl: HTMLElement;
 	private readonly frameHost: HTMLElement;
 	private generation = 0;
 	private prepared: Prepared | null = null;
 	private disposed = false;
+	private lines: string[] = [];
 
 	constructor(private readonly host: HTMLElement, private readonly options: PreviewOptions) {
 		const doc = documentOf(host);
 		this.wrapper = element(doc, 'div', { cls: 'anyview-html-preview', parent: host });
-		this.statusEl = element(doc, 'div', { cls: 'anyview-status', parent: this.wrapper });
-		this.statusEl.setAttribute('aria-live', 'polite');
 		this.frameHost = element(doc, 'div', { cls: 'anyview-html-frame-host', parent: this.wrapper });
-		this.diagnosticsEl = element(doc, 'pre', {
-			cls: 'anyview-html-diagnostics anyview-hidden',
-			parent: this.wrapper,
-		});
-		this.status('准备预览', 'muted');
 	}
 
-	private status(message: string, tone: 'muted' | 'warning' | 'error' | 'success'): void {
-		setText(this.statusEl, message);
-		if (tone === 'muted') this.statusEl.removeAttribute('data-tone');
-		else this.statusEl.setAttribute('data-tone', tone);
-		this.options.onStatus?.(message, tone);
+	/** The diagnostics of the page shown now: what was blocked or missing, and what scripts were not run. */
+	diagnostics(): string[] {
+		return [...this.lines];
+	}
+
+	private report(lines: string[]): void {
+		this.lines = lines;
+		this.options.onDiagnostics?.([...lines]);
 	}
 
 	async update(source: string): Promise<void> {
@@ -69,8 +65,7 @@ export class HtmlPreview {
 		const generation = ++this.generation;
 		this.disposeGeneration();
 		clear(this.frameHost);
-		clear(this.diagnosticsEl);
-		this.status('正在准备页面…', 'muted');
+		this.report([]);
 		const ctx = this.options.ctx;
 		const resourceHost = ctx.resourceHost;
 		const loader = new ResourceLoader({
@@ -83,7 +78,7 @@ export class HtmlPreview {
 		try {
 			safe = sanitizeHtml(source, this.options.basePath, loader);
 		} catch (error) {
-			this.status(error instanceof Error ? error.message : 'HTML 无法解析', 'error');
+			this.report([error instanceof Error ? error.message : 'HTML 无法解析']);
 			loader.dispose();
 			return;
 		}
@@ -120,7 +115,7 @@ export class HtmlPreview {
 		} catch (error) {
 			page.dispose();
 			loader.dispose();
-			this.status(error instanceof Error ? error.message : '无法创建沙箱页面', 'error');
+			this.report([error instanceof Error ? error.message : '无法创建沙箱页面']);
 			return;
 		}
 		// A newer update that began while this page was loading owns the display now.
@@ -131,13 +126,6 @@ export class HtmlPreview {
 		}
 		this.prepared = { loader, page };
 		page.render(safe.nodes, css, (key) => loader.url(key));
-		this.reportWarnings(safe, loader);
-		const notice = scriptNotice(safe);
-		if (notice) this.status(`页面已显示；${notice}`, 'warning');
-		else this.status('页面已显示', 'success');
-	}
-
-	private reportWarnings(safe: SafeDocument, loader: ResourceLoader): void {
 		const lines: string[] = [];
 		if (safe.warnings.length > 0) lines.push(...safe.warnings.slice(0, 6));
 		const failures = [...loader.failures.values()];
@@ -145,17 +133,9 @@ export class HtmlPreview {
 			const categories = new Set(failures.map((failure) => failure.category === 'not-found' ? '缺失' : failure.reason));
 			lines.push(`部分资源未加载（${failures.length} 项）：${[...categories].slice(0, 4).join('；')}`);
 		}
-		if (lines.length > 0) this.writeDiagnostics(lines);
-	}
-
-	private writeDiagnostics(lines: readonly string[]): void {
-		if (lines.length === 0) {
-			this.diagnosticsEl.classList.add('anyview-hidden');
-			return;
-		}
-		this.diagnosticsEl.classList.remove('anyview-hidden');
-		clear(this.diagnosticsEl);
-		this.diagnosticsEl.textContent = lines.join('\n');
+		const notice = scriptNotice(safe);
+		if (notice) lines.push(notice);
+		this.report(lines);
 	}
 
 	private disposeGeneration(): void {

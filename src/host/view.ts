@@ -4,15 +4,18 @@ import {
 	Menu,
 	Modal,
 	Notice,
+	Platform,
 	TExternalFile,
 	TFile,
+	setIcon,
 	type App,
+	type IconName,
 	type WorkspaceLeaf,
 	type ViewStateResult,
 } from 'obsidian';
 import type AnyViewPlugin from '../main';
 import { AppError, type Context, type Display, type EditSession, type Format, type Handler, type Mode, type Snapshot } from '../core/contracts';
-import { element, documentOf, clear, setText } from '../core/dom';
+import { element, documentOf, clear } from '../core/dom';
 import { acceptsExtension, detectFormat, extensionOf, formatLabel, isReadOnlyFormat } from '../core/formats';
 import { candidateOf, closingNotice, compactRecovery, recoveryClass, recoveryNotice, settledBySave, sortRecovery, type RecoveryEntry, type RecoveryStatus } from '../core/draft';
 import { DocumentSession, type SessionEvent, type WritableToken } from '../core/session';
@@ -27,7 +30,6 @@ import { decodeOrThrow } from '../formats/shared/decode';
 const SAVE_DEBOUNCE_TEXT = 800;
 /** The formats whose file is text, and so is read in an encoding the user may choose. */
 const TEXT_LIKE: ReadonlySet<Format> = new Set<Format>(['text', 'csv', 'html']);
-const READ_ONLY_NOTE = '只读：这个编码只能读取，不能写回。可“另存 UTF-8 副本”后编辑';
 
 /**
  * A search-as-you-type list of the vault's files with one of the given extensions. It is one window of
@@ -70,18 +72,14 @@ export class AnyViewFileView extends EditableFileView {
 	private readonly plugin: AnyViewPlugin;
 	private epoch = 0;
 	private root!: HTMLElement;
-	private toolbar!: HTMLElement;
-	private titleEl!: HTMLElement;
-	private statusEl!: HTMLElement;
+	private bannerHost!: HTMLElement;
 	private contentHost!: HTMLElement;
 	private editHost!: HTMLElement;
 	private previewHost!: HTMLElement;
-	private actions!: HTMLElement;
-	private modeButton!: HTMLButtonElement;
-	private undoButton!: HTMLButtonElement;
-	private redoButton!: HTMLButtonElement;
-	private saveButton!: HTMLButtonElement;
-	private moreButton!: HTMLButtonElement;
+	/** The one icon at the header's right: read/edit, grid/source or source/preview, a lock for what is read-only. */
+	private headerAction: HTMLElement | null = null;
+	private loadingEl: HTMLElement | null = null;
+	private decisionBanner: HTMLElement | null = null;
 	private abort: AbortController | null = null;
 	private uiAbort: AbortController | null = null;
 	private draftBytes: Uint8Array | null = null;
@@ -105,7 +103,6 @@ export class AnyViewFileView extends EditableFileView {
 	private closed = false;
 	private lastExternalHash = '';
 	private recoveryBanner: HTMLElement | null = null;
-	private statusTimer: number | null = null;
 	/** The window that asks for a file of the vault, while one is open. */
 	private readonly picker: VaultPicker<TFile>;
 
@@ -124,7 +121,23 @@ export class AnyViewFileView extends EditableFileView {
 	}
 
 	override getDisplayText(): string {
-		return this.file?.name ?? 'AnyView';
+		// As a native note's tab: the name without its extension. The host's own header title is never
+		// shadowed by a field of this class — it owns the path shown above the content, and renaming through it.
+		return this.file?.basename ?? 'AnyView';
+	}
+
+	override getIcon(): IconName {
+		switch (this.snapshot?.format ?? (this.file ? detectFormat(this.file.path) : null)) {
+			case 'csv':
+			case 'xlsx':
+				return 'sheet';
+			case 'pptx':
+				return 'presentation';
+			case 'html':
+				return 'file-code';
+			default:
+				return 'file-text';
+		}
 	}
 
 	override canAcceptExtension(extension: string): boolean {
@@ -138,60 +151,15 @@ export class AnyViewFileView extends EditableFileView {
 		const doc = documentOf(this.contentEl);
 		this.contentEl.empty();
 		this.root = element(doc, 'div', { cls: 'anyview-view', parent: this.contentEl });
-		this.toolbar = element(doc, 'div', { cls: 'anyview-toolbar', parent: this.root });
-		this.titleEl = element(doc, 'div', { cls: 'anyview-title', parent: this.toolbar });
-		setText(this.titleEl, 'AnyView');
-		const statusWrap = element(doc, 'div', { cls: 'anyview-status-wrap', parent: this.toolbar });
-		this.statusEl = element(doc, 'div', { cls: 'anyview-status-text', parent: statusWrap });
-		this.statusEl.setAttribute('aria-live', 'polite');
-		this.actions = element(doc, 'div', { cls: 'anyview-actions', parent: this.toolbar });
-
-		this.modeButton = element(doc, 'button', {
-			text: '预览',
-			cls: 'anyview-button anyview-primary-action',
-			parent: this.actions,
+		// The content is the whole tab. The host's header carries the path, the rename and the ⋯ menu;
+		// this one action icon is the mode switch. Banners appear only when something needs a decision.
+		this.bannerHost = element(doc, 'div', { cls: 'anyview-banners', parent: this.root });
+		this.headerAction = this.addAction('book-open', '阅读视图', () => {
+			this.headerActionClick();
 		});
-		this.modeButton.addEventListener('click', () => {
-			void this.toggleMode();
-		}, { signal: this.registerAbort() });
-
-		this.undoButton = element(doc, 'button', {
-			text: '撤销',
-			cls: 'anyview-button anyview-secondary-action',
-			parent: this.actions,
-		});
-		this.undoButton.addEventListener('click', () => {
-			void this.runHistory('undo');
-		}, { signal: this.registerAbort() });
-		this.redoButton = element(doc, 'button', {
-			text: '重做',
-			cls: 'anyview-button anyview-secondary-action',
-			parent: this.actions,
-		});
-		this.redoButton.addEventListener('click', () => {
-			void this.runHistory('redo');
-		}, { signal: this.registerAbort() });
-
-		this.saveButton = element(doc, 'button', {
-			text: '保存',
-			cls: 'anyview-button mod-cta',
-			parent: this.actions,
-		});
-		this.saveButton.addEventListener('click', () => {
-			void this.saveNow();
-		}, { signal: this.registerAbort() });
-
-		this.moreButton = element(doc, 'button', {
-			text: '更多',
-			cls: 'anyview-button anyview-secondary-action',
-			parent: this.actions,
-		});
-		this.moreButton.addEventListener('click', (event) => this.showMenu(event), { signal: this.registerAbort() });
-
 		this.contentHost = element(doc, 'div', { cls: 'anyview-content', parent: this.root });
 
-		this.updateToolbarForState();
-		this.setStatus('未打开文件', 'muted');
+		this.updateHeaderAction();
 		this.registerDomEvent(window, 'resize', () => this.resize());
 		this.registerDomEvent(window, 'pagehide', () => {
 			if (this.session?.dirty()) void this.plugin.coordinator.checkpoint(this.session);
@@ -246,12 +214,11 @@ export class AnyViewFileView extends EditableFileView {
 		this.dirty = false;
 		this.recoveryBanner?.remove();
 		this.recoveryBanner = null;
+		this.hideDecision();
 		this.file = file;
 		this.fileId = this.plugin.identity.of(file);
 		this.lastExternalHash = '';
-		setText(this.titleEl, file.name);
-		this.statusEl.removeAttribute('data-tone');
-		this.updateToolbarForState();
+		this.updateHeaderAction();
 
 		if (
 			!(file instanceof TFile) ||
@@ -268,8 +235,8 @@ export class AnyViewFileView extends EditableFileView {
 		}
 		this.readOnlyFormat = isReadOnlyFormat(format);
 		if (this.readOnlyFormat) this.viewMode = 'preview';
-		this.updateToolbarForState();
-		this.setStatus('正在读取…', 'busy');
+		this.updateHeaderAction();
+		this.showLoading('正在读取…');
 		let bytes: Uint8Array;
 		try {
 			bytes = new Uint8Array(await this.app.vault.readBinary(file));
@@ -330,7 +297,7 @@ export class AnyViewFileView extends EditableFileView {
 			}
 		} catch (error) {
 			if (!this.readOnlyFormat && error instanceof AppError && error.code === 'resource-limit') {
-				this.setStatus(error.message, 'warning');
+				this.showDecision(error.message);
 				this.viewMode = 'preview';
 				await this.mountPreview(snapshot, signal);
 				return;
@@ -339,20 +306,26 @@ export class AnyViewFileView extends EditableFileView {
 			this.showError(error instanceof Error ? error.message : String(error));
 			return;
 		}
+		this.hideLoading();
 		if (this.readOnlyFormat) {
 			this.editHost.classList.add('anyview-hidden');
 			this.previewHost.classList.remove('anyview-hidden');
-			this.setStatus('只读预览', 'muted');
 		} else if (this.viewMode === 'edit') {
 			this.editHost.classList.remove('anyview-hidden');
 			this.previewHost.classList.add('anyview-hidden');
-			this.updateStatusFromSession();
+			if (this.editor?.copyOnly?.()) {
+				this.showDecision('这个编码只能读取，不能写回。可另存为 UTF-8 副本后编辑。', [
+					{ label: '另存为 UTF-8 副本…', run: () => this.promptSaveAs() },
+				]);
+			}
+			this.syncStatus();
 			void this.followEditorReady();
 		} else {
 			this.editHost.classList.add('anyview-hidden');
 			this.previewHost.classList.remove('anyview-hidden');
 		}
-		this.updateToolbarForState();
+		this.updateHeaderAction();
+		this.syncStatus();
 	}
 
 	private async mountEditor(snapshot: Snapshot, signal: AbortSignal, base: Snapshot = snapshot): Promise<void> {
@@ -361,7 +334,7 @@ export class AnyViewFileView extends EditableFileView {
 			this.token = this.plugin.registry.acquire(this.fileId, this.file.path);
 			if (!this.token) {
 				this.viewMode = 'preview';
-				this.setStatus('该文件已在另一个标签中编辑，当前标签为只读预览', 'warning');
+				this.showDecision('该文件已在另一个标签中编辑，当前标签为只读预览');
 				await this.mountPreview(snapshot, signal);
 				return;
 			}
@@ -371,7 +344,6 @@ export class AnyViewFileView extends EditableFileView {
 			if (this.session) {
 				this.dirty = true;
 				this.session.markChanged();
-				this.updateStatusFromSession();
 			}
 		});
 		if (signal.aborted) {
@@ -379,6 +351,7 @@ export class AnyViewFileView extends EditableFileView {
 			return;
 		}
 		this.editor = editor;
+		editor.onStatusChange?.(() => this.syncStatus());
 		if (!this.session) {
 			const fileId = this.fileId;
 			const path = this.file.path;
@@ -424,7 +397,7 @@ export class AnyViewFileView extends EditableFileView {
 		const ctx = {
 			host: this.previewHost,
 			signal,
-			warn: (message: string) => this.setStatus(message, 'warning'),
+			warn: (message: string) => new Notice(message, 8000),
 			resourceHost: this.plugin.resourceHost(),
 			pickFile: (options: { extensions: string[]; title: string }) => this.pickVaultFile(options),
 			createFile: async (path: string, bytes: Uint8Array) => {
@@ -439,6 +412,8 @@ export class AnyViewFileView extends EditableFileView {
 			return;
 		}
 		this.display = display;
+		display.onStatusChange?.(() => this.syncStatus());
+		this.syncStatus();
 	}
 
 	private clearMount(): void {
@@ -477,134 +452,178 @@ export class AnyViewFileView extends EditableFileView {
 		this.abort = null;
 	}
 
-	private updateToolbarForState(): void {
-		if (!this.modeButton) return;
+	/** The header icon says what clicking it does: read/edit for text, grid/source for CSV, source/preview for HTML, a lock for what is read-only. */
+	private updateHeaderAction(): void {
+		const el = this.headerAction;
+		if (!el) return;
+		let icon = 'book-open';
+		let label = '阅读视图';
+		let muted = false;
 		if (this.readOnlyFormat) {
-			// Read-only previews have no mode switch, undo, redo or save controls in the toolbar at all.
-			for (const button of [this.modeButton, this.undoButton, this.redoButton, this.saveButton]) {
-				button.disabled = true;
-				button.remove();
-			}
-			return;
+			icon = 'lock';
+			label = '只读预览 · 原件不会被修改';
+			muted = true;
+		} else if (this.snapshot?.format === 'csv') {
+			const source = this.csvEditor()?.isSourceMode() === true;
+			icon = source ? 'table' : 'code';
+			label = source ? '网格视图' : '源码视图';
+		} else if (this.snapshot?.format === 'html') {
+			const mode = this.htmlEditor()?.currentMode() ?? 'source';
+			icon = mode === 'preview' ? 'code' : 'eye';
+			label = mode === 'preview' ? '源码视图' : '预览';
+		} else if (this.viewMode === 'edit') {
+			icon = 'book-open';
+			label = '阅读视图';
+		} else {
+			icon = 'pencil';
+			label = '编辑视图';
 		}
-		for (const button of [this.modeButton, this.undoButton, this.redoButton, this.saveButton]) {
-			if (button.parentElement !== this.actions) this.actions.insertBefore(button, this.moreButton);
-		}
-		const editing = this.viewMode === 'edit';
-		// What cannot be written back to its file has no step to take back and nothing to save there: its one way is the copy.
-		const copyOnly = this.editor?.copyOnly?.() === true;
-		const editable = editing && !!this.session?.writable() && !copyOnly;
-		this.modeButton.classList.remove('anyview-hidden');
-		this.modeButton.disabled = this.closed;
-		setText(this.modeButton, editing ? '预览' : '编辑');
-		this.undoButton.classList.toggle('anyview-hidden', !editable);
-		this.redoButton.classList.toggle('anyview-hidden', !editable);
-		this.saveButton.classList.toggle('anyview-hidden', !this.session?.writable());
-		setText(this.saveButton, copyOnly ? '另存 UTF-8 副本' : '保存');
-		this.modeButton.disabled = this.closed;
-		this.undoButton.disabled = false;
-		this.redoButton.disabled = false;
-		this.saveButton.disabled = !this.session?.writable() || this.closed;
+		setIcon(el, icon);
+		// A plain title, not an aria-label: the host turns aria-labels into hover bubbles over the content.
+		el.setAttribute('title', label);
+		el.removeAttribute('aria-label');
+		el.classList.toggle('anyview-header-lock', muted);
 	}
 
-	private setStatus(text: string, tone: 'muted' | 'busy' | 'warning' | 'error' | 'success' = 'muted'): void {
-		if (!this.statusEl) return;
-		setText(this.statusEl, text);
-		if (tone === 'muted') this.statusEl.removeAttribute('data-tone');
-		else this.statusEl.setAttribute('data-tone', tone);
-		if (this.statusTimer) window.clearTimeout(this.statusTimer);
-		if (tone === 'success' || tone === 'busy') {
-			this.statusTimer = window.setTimeout(() => {
-				if (this.statusEl) this.statusEl.removeAttribute('data-tone');
-			}, 4000);
+	private headerActionClick(): void {
+		if (this.readOnlyFormat) {
+			new Notice('只读预览：原件不会被修改。可在 ⋯ 菜单查看兼容性说明。', 5000);
+			return;
 		}
+		const csv = this.csvEditor();
+		if (csv) {
+			csv.toggleSource();
+			this.updateHeaderAction();
+			this.syncStatus();
+			return;
+		}
+		const html = this.htmlEditor();
+		if (html) {
+			html.toggleMode();
+			this.updateHeaderAction();
+			this.syncStatus();
+			return;
+		}
+		void this.toggleMode();
+	}
+
+	private csvEditor(): (EditSession & { toggleSource(): void; isSourceMode(): boolean }) | null {
+		const editor = this.editor;
+		const candidate = editor as { toggleSource?: () => void; isSourceMode?: () => boolean } | null;
+		return candidate?.toggleSource && candidate.isSourceMode ? (editor as EditSession & { toggleSource(): void; isSourceMode(): boolean }) : null;
+	}
+
+	private htmlEditor(): (EditSession & { toggleMode(): void; currentMode(): 'source' | 'preview' | 'split' }) | null {
+		const editor = this.editor;
+		const candidate = editor as { toggleMode?: () => void; currentMode?: () => 'source' | 'preview' | 'split' } | null;
+		return candidate?.toggleMode && candidate.currentMode ? (editor as EditSession & { toggleMode(): void; currentMode(): 'source' | 'preview' | 'split' }) : null;
+	}
+
+	/** A pale line in the middle of the content while a file or an engine is coming up; it takes no layout of its own. */
+	private showLoading(text: string): void {
+		if (!this.contentHost) return;
+		this.hideLoading();
+		const doc = documentOf(this.contentHost);
+		this.loadingEl = element(doc, 'div', { cls: 'anyview-loading', text, parent: this.contentHost });
+	}
+
+	private hideLoading(): void {
+		this.loadingEl?.remove();
+		this.loadingEl = null;
+	}
+
+	/** Something the user must decide: one thin banner above the content, with the ways on it. Replaces any earlier one. */
+	private showDecision(text: string, actions: Array<{ label: string; run: () => void }> = []): void {
+		if (!this.bannerHost) return;
+		this.hideDecision();
+		const doc = documentOf(this.bannerHost);
+		const box = element(doc, 'div', { cls: 'anyview-banner anyview-decision', parent: this.bannerHost });
+		box.setAttribute('role', 'alert');
+		element(doc, 'span', { text, parent: box });
+		for (const action of actions) {
+			const button = element(doc, 'button', { text: action.label, cls: 'anyview-button', parent: box });
+			button.addEventListener('click', action.run, { signal: this.registerAbort() });
+		}
+		this.decisionBanner = box;
+	}
+
+	private hideDecision(): void {
+		this.decisionBanner?.remove();
+		this.decisionBanner = null;
 	}
 
 	/**
-	 * An editor whose engine is still coming up, or failed to, says so where "saved" would stand: a document
+	 * An editor whose engine is still coming up, or failed to, says so in the middle of the content: a document
 	 * that is not on screen is not a document that was saved. Once it is up, the session's own state is shown.
 	 */
 	private async followEditorReady(): Promise<void> {
 		const editor = this.editor;
 		if (!editor?.whenReady || !editor.problem) return;
-		if (!this.session?.dirty()) this.setStatus('正在装载文档引擎…', 'busy');
+		if (!this.session?.dirty()) this.showLoading('正在装载文档引擎…');
 		try {
 			await editor.whenReady();
 		} catch {
 			// What went wrong is read from the editor below.
 		}
 		if (this.editor !== editor || this.closed) return;
+		this.hideLoading();
 		const problem = editor.problem();
-		if (problem) this.setStatus(problem, 'error');
-		// A warning said while the engine was coming up — a signed file, one under permissions — is not spoken over.
-		else if (!['warning', 'error'].includes(this.statusEl?.getAttribute('data-tone') ?? '')) this.updateStatusFromSession();
+		if (problem) this.showDecision(problem, [{ label: '重新加载', run: () => this.promptReload() }]);
+		else this.syncStatus();
 	}
 
-	private updateStatusFromSession(): void {
-		if (this.readOnlyFormat) {
-			this.setStatus('只读预览', 'muted');
-			return;
-		}
-		if (this.conflict) {
-			this.setStatus('版本冲突：原件已被其他程序修改，本地改动仍保留', 'error');
-			return;
-		}
-		if (!this.session) {
-			this.setStatus('只读预览', 'muted');
-			return;
-		}
-		if (this.editor?.copyOnly?.()) {
-			this.setStatus(READ_ONLY_NOTE, 'muted');
-			return;
-		}
-		if (this.session.dirty()) this.setStatus('有未保存的改动', 'warning');
-		else this.setStatus('已保存', 'success');
+	/** The status bar: what the editor reports, plus an unsaved mark when auto-save is off and something changed. */
+	private syncStatus(): void {
+		this.plugin.setViewStatus(this, this.statusText());
 	}
 
 	private handleSessionEvent(event: SessionEvent): void {
 		switch (event.kind) {
 			case 'changed':
 				this.dirty = true;
-				this.updateStatusFromSession();
 				break;
 			case 'saving':
-				this.setStatus('正在保存…', 'busy');
 				break;
 			case 'saved':
 				this.dirty = this.session?.dirty() ?? false;
 				this.conflict = false;
+				this.hideDecision();
 				// Let the vault modify event settle before comparing hashes.
 				window.setTimeout(() => {
 					this.lastExternalHash = event.hash;
 				}, 100);
-				if (this.session?.dirty()) this.setStatus('尚有未保存的改动', 'warning');
-				else this.setStatus('已保存', 'success');
 			this.plugin.broadcastSaved(this.file?.path ?? '', event.hash);
 			// What was written is no longer a draft waiting for the user.
 			void this.settleRecovery(event.hash);
 			break;
 		case 'conflict':
 			// Said once for one conflict, whichever of the session's guards found the file moved first.
-			if (!this.conflict) new Notice('AnyView：原件已被外部修改，本地改动没有写入。可从“更多”另存。', 8000);
 			this.conflict = true;
-			this.setStatus(`版本冲突：${event.reason}`, 'error');
+			this.showDecision(`版本冲突：${event.reason}。本地改动仍保留，可另存副本或重新加载。`, [
+				{ label: '另存为…', run: () => this.promptSaveAs() },
+				{ label: '重新加载', run: () => this.promptReload() },
+			]);
 			// What a record may do to its file has changed with the file: the banner says what is true now.
 			void this.showRecoveryBanner();
 			break;
 			case 'copy-only':
-				this.setStatus(`仅可另存：${event.reasons.join('；')}`, 'warning');
+				this.showDecision(`仅可另存：${event.reasons.join('；')}`, [
+					{ label: '另存为 UTF-8 副本…', run: () => this.promptSaveAs() },
+				]);
 				break;
 			case 'error':
-				this.setStatus(`${event.error.message}`, 'error');
+				new Notice(`AnyView：${event.error.message}`, 8000);
 				break;
 			case 'recovery':
-				this.setStatus(`已保存恢复稿：${event.reasons.join('；')}`, 'warning');
+				// A draft kept on its own is history until it needs the user; the recovery banner says that.
+				void this.showRecoveryBanner();
 				break;
 		}
-		this.updateToolbarForState();
+		this.updateHeaderAction();
+		this.syncStatus();
 	}
 
-	private async saveNow(): Promise<void> {
+	async saveNow(): Promise<void> {
 		if (!this.session) return;
 		if (!this.session.writable()) {
 			new Notice('当前标签不是文件的可写入者');
@@ -626,15 +645,20 @@ export class AnyViewFileView extends EditableFileView {
 		}
 	}
 
-	private async runHistory(direction: 'undo' | 'redo'): Promise<void> {
+	async runHistory(direction: 'undo' | 'redo'): Promise<void> {
 		if (!this.editor) return;
 		try {
 			if (direction === 'undo') await this.editor.undo();
 			else await this.editor.redo();
-			this.updateStatusFromSession();
+			this.syncStatus();
 		} catch (error) {
 			noticeError(error);
 		}
+	}
+
+	/** ⌘F / ⌥⌘F from the plugin's command, and the ⋯ menu's own entries. */
+	openFind(replace = false): void {
+		this.editor?.openFind?.(replace);
 	}
 
 	private async toggleMode(): Promise<void> {
@@ -680,30 +704,49 @@ export class AnyViewFileView extends EditableFileView {
 				}
 				await this.mountCurrentSnapshot();
 			}
-			this.updateStatusFromSession();
+			this.syncStatus();
 		}
-		this.updateToolbarForState();
+		this.updateHeaderAction();
 	}
 
-	private showMenu(event: MouseEvent | KeyboardEvent): void {
-		const menu = new Menu();
-		if (!this.readOnlyFormat) {
+	/** The tab's ⋯ menu: AnyView's own entries above the separator, the host's native ones below it. */
+	override onPaneMenu(menu: Menu, source: string): void {
+		if (!this.readOnlyFormat && this.session) {
 			menu.addItem((item) => item.setTitle(this.editor?.copyOnly?.() ? '另存为 UTF-8 副本…' : '另存为…').setIcon('save').onClick(() => this.promptSaveAs()));
+			menu.addItem((item) => item.setTitle('保存').setIcon('save').onClick(() => void this.saveNow()));
 			menu.addItem((item) => item.setTitle('恢复记录…').setIcon('history').onClick(() => void this.openRecovery()));
 		}
 		menu.addItem((item) => item.setTitle('重新加载').setIcon('refresh-cw').onClick(() => this.promptReload()));
-		menu.addItem((item) => item.setTitle('兼容性说明').setIcon('info').onClick(() => this.showCompatibility()));
 		// A file that is text may show as it should not when its encoding was made out wrongly: the user says which one it is in.
 		if (!this.readOnlyFormat && this.snapshot && TEXT_LIKE.has(this.snapshot.format)) {
 			menu.addItem((item) => item.setTitle('编码…').setIcon('file-code').onClick(() => this.chooseEncoding()));
 		}
+		for (const entry of this.editor?.menuItems?.() ?? []) {
+			menu.addItem((item) => {
+				item.setTitle(entry.title).onClick(() => entry.run());
+				if (entry.icon) item.setIcon(entry.icon);
+				if (entry.checked !== undefined) item.setChecked(entry.checked);
+			});
+		}
+		if (Platform.isMobile) {
+			menu.addItem((item) => item.setTitle('文件信息').setIcon('info').onClick(() => {
+				new Notice(this.statusText() || '没有可显示的信息', 8000);
+			}));
+		}
+		menu.addItem((item) => item.setTitle('兼容性说明').setIcon('info').onClick(() => this.showCompatibility()));
 		menu.addSeparator();
-		menu.addItem((item) => item.setTitle('关闭标签').setIcon('x').onClick(() => {
-			void this.leaf.detach();
-		}));
-		const mouse = 'clientX' in event ? event : undefined;
-		if (mouse) menu.showAtMouseEvent(mouse);
-		else menu.showAtPosition({ x: 20, y: 20 });
+		super.onPaneMenu(menu, source);
+	}
+
+	/** What the status bar shows for this tab, as one line. */
+	statusText(): string {
+		const parts: string[] = [];
+		if (this.readOnlyFormat) parts.push('只读');
+		const reported = this.editor?.statusParts?.() ?? this.display?.statusParts?.();
+		if (reported) parts.push(...reported);
+		else if (this.snapshot) parts.push(formatLabel(this.snapshot.format));
+		if (!this.plugin.settings.autoSave && this.session?.dirty()) parts.push('● 未保存');
+		return parts.join(' · ');
 	}
 
 	private promptSaveAs(): void {
@@ -881,7 +924,7 @@ export class AnyViewFileView extends EditableFileView {
 		return {
 			host: this.editHost,
 			signal,
-			warn: (message: string) => this.setStatus(message, 'warning'),
+			warn: (message: string) => new Notice(message, 8000),
 			resourceHost: this.plugin.resourceHost(),
 			pickFile: (options: { extensions: string[]; title: string }) => this.pickVaultFile(options),
 			createFile: async (path: string, bytes: Uint8Array) => {
@@ -889,6 +932,7 @@ export class AnyViewFileView extends EditableFileView {
 				return file.path;
 			},
 			encoding: this.encoding ?? undefined,
+			textWrap: this.plugin.settings.textWrap,
 		};
 	}
 
@@ -945,8 +989,11 @@ export class AnyViewFileView extends EditableFileView {
 		// What is saved of the session — the draft or what is typed after it — makes the record history.
 		this.plugin.coordinator.restoredFrom(this.session, entry.id);
 		this.dirty = true;
-		this.updateToolbarForState();
-		this.setStatus('已恢复到编辑器，保存后才会更新原件', 'warning');
+		this.updateHeaderAction();
+		this.showDecision('已恢复到编辑器，保存后才会更新原件', [
+			{ label: '保存', run: () => void this.saveNow() },
+		]);
+		this.syncStatus();
 	}
 
 	private async saveEntryAs(entry: RecoveryEntry, path: string): Promise<void> {
@@ -993,7 +1040,7 @@ export class AnyViewFileView extends EditableFileView {
 	private async showRecoveryBanner(): Promise<void> {
 		this.recoveryBanner?.remove();
 		this.recoveryBanner = null;
-		if (!this.file || !this.root) return;
+		if (!this.file || !this.bannerHost) return;
 		let entries: RecoveryEntry[] = [];
 		let diskHash: string;
 		try {
@@ -1004,8 +1051,8 @@ export class AnyViewFileView extends EditableFileView {
 		// Only what waits for the user is announced. What was saved is history, and is found under “恢复记录…”.
 		const said = recoveryNotice(sortRecovery(entries, diskHash).attention, diskHash);
 		if (!said) return;
-		const doc = documentOf(this.root);
-		const banner = element(doc, 'div', { cls: 'anyview-banner', parent: this.root });
+		const doc = documentOf(this.bannerHost);
+		const banner = element(doc, 'div', { cls: 'anyview-banner', parent: this.bannerHost });
 		element(doc, 'span', {
 			text: said,
 			parent: banner,
@@ -1050,7 +1097,8 @@ export class AnyViewFileView extends EditableFileView {
 		retry.addEventListener('click', () => {
 			if (this.file) void this.reloadFromDisk();
 		}, { signal: this.registerAbort() });
-		this.setStatus(message, 'error');
+		this.hideLoading();
+		this.plugin.setViewStatus(this, '');
 	}
 
 	/** Called by the plugin for vault events that target this file identity. */
@@ -1094,8 +1142,7 @@ export class AnyViewFileView extends EditableFileView {
 		const insideRenamedFolder = oldPath.length > 0 && this.file !== file && currentPath.startsWith(`${file.path}/`);
 		if (!directlyRenamed && !insideRenamedFolder) return;
 		if (this.session) this.session.rename(currentPath);
-		if (this.file === file) setText(this.titleEl, file.name);
-		this.setStatus(this.readOnlyFormat ? '文件路径已更新' : '文件路径已更新，编辑身份保持不变', 'success');
+		// The host's own header follows the file's name; nothing is said of a rename that simply worked.
 	}
 
 	handleVaultDelete(file: TFile): void {
@@ -1112,16 +1159,14 @@ export class AnyViewFileView extends EditableFileView {
 				parent: this.contentHost,
 			});
 		}
-		this.setStatus('文件已删除', 'error');
-		this.updateToolbarForState();
+		this.updateHeaderAction();
+		this.plugin.setViewStatus(this, '');
 	}
 
 	override async onRename(file: TFile): Promise<void> {
 		await super.onRename(file);
 		if (!this.file || this.file !== file) return;
 		this.session?.rename(file.path);
-		setText(this.titleEl, file.name);
-		this.setStatus(this.readOnlyFormat ? '文件已改名' : '文件已改名，编辑身份保持不变', 'success');
 	}
 
 	override async onUnloadFile(file: TFile): Promise<void> {
@@ -1155,7 +1200,7 @@ export class AnyViewFileView extends EditableFileView {
 		this.epoch++;
 		if (this.file) await this.onUnloadFile(this.file).catch(() => undefined);
 		this.teardownSession();
-		if (this.statusTimer) window.clearTimeout(this.statusTimer);
+		this.plugin.setViewStatus(this, '');
 		this.uiAbort?.abort();
 		this.uiAbort = null;
 		await super.onClose();

@@ -3,25 +3,22 @@ import { clear, documentOf, element } from '../../core/dom';
 
 export type ReadonlyChrome = {
 	root: HTMLElement;
-	bar: HTMLElement;
 	body: HTMLElement;
-	footer: HTMLElement;
 };
 
-/** Shell shared by the read-only Office displays: a badge and a content area, with no editing controls. */
-export function createReadonlyChrome(host: HTMLElement, label: string): ReadonlyChrome {
+/**
+ * Shell shared by the read-only Office displays: the content alone. That it is read-only is said by
+ * the tab's header lock and its status bar; warnings appear only when there are some.
+ */
+export function createReadonlyChrome(host: HTMLElement): ReadonlyChrome {
 	const doc = documentOf(host);
 	const root = element(doc, 'div', {
 		cls: 'anyview-office-readonly',
 		attr: { 'data-readonly': 'true' },
 		parent: host,
 	});
-	const bar = element(doc, 'div', { cls: 'anyview-office-readonly-bar', parent: root });
-	element(doc, 'span', { cls: 'anyview-readonly-badge', text: '只读预览', parent: bar });
-	element(doc, 'span', { cls: 'anyview-office-readonly-title', text: label, parent: bar });
 	const body = element(doc, 'div', { cls: 'anyview-office-readonly-body', parent: root });
-	const footer = element(doc, 'div', { cls: 'anyview-office-readonly-footer', parent: root });
-	return { root, bar, body, footer };
+	return { root, body };
 }
 
 /** Applies inline styles through setProperty, keeping dynamic values out of markup strings. */
@@ -32,16 +29,15 @@ export function css(node: HTMLElement, styles: Record<string, string | null | un
 	}
 }
 
-export function showWarnings(footer: HTMLElement, warnings: readonly string[]): void {
+/** A thin banner at the top of the content, only when the document has something to say; nothing otherwise. */
+export function showWarnings(root: HTMLElement, warnings: readonly string[]): void {
 	if (warnings.length === 0) return;
-	const doc = documentOf(footer);
-	clear(footer);
-	for (const warning of warnings.slice(0, 6)) {
-		element(doc, 'p', { cls: 'anyview-warning', text: warning, parent: footer });
-	}
-	if (warnings.length > 6) {
-		element(doc, 'p', { cls: 'anyview-muted', text: `另有 ${warnings.length - 6} 条提示`, parent: footer });
-	}
+	const doc = documentOf(root);
+	const banner = element(doc, 'div', { cls: 'anyview-banner anyview-office-warnings' });
+	root.insertBefore(banner, root.firstChild);
+	const lines = warnings.slice(0, 6).map((warning) => `⚠ ${warning}`);
+	if (warnings.length > 6) lines.push(`另有 ${warnings.length - 6} 条提示`);
+	element(doc, 'span', { text: lines.join('　'), parent: banner });
 }
 
 export class SimpleReadonlyDisplay implements Display {

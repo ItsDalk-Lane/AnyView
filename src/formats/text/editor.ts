@@ -1,7 +1,7 @@
-import type { Candidate, EditSession } from '../../core/contracts';
+import type { Candidate, EditSession, EditorMenuItem } from '../../core/contracts';
 import { AppError } from '../../core/contracts';
 import { sha256Hex } from '../../core/bytes';
-import { element, documentOf, setText, toggleClass, hasClass } from '../../core/dom';
+import { element, documentOf } from '../../core/dom';
 import {
 	countNewlines,
 	encodeText,
@@ -40,7 +40,6 @@ function positionOf(value: string, start: number): { line: number; column: numbe
 export class TextEditor implements EditSession {
 	private readonly root: HTMLElement;
 	private readonly textarea: HTMLTextAreaElement;
-	private readonly status: HTMLElement;
 	private readonly changed: () => void;
 	private readonly decoded: DecodedText;
 	private readonly readOnly: boolean;
@@ -58,10 +57,13 @@ export class TextEditor implements EditSession {
 	private disposed = false;
 	private saveRequested: (() => void) | null = null;
 	private copyRequested: (() => void) | null = null;
+	private statusListener: (() => void) | null = null;
 	private readonly searchState = { query: '', caseSensitive: false };
-	private readonly findBar: HTMLElement;
+	private readonly findPanel: HTMLElement;
 	private readonly findInput: HTMLInputElement;
+	private readonly replaceRow: HTMLElement;
 	private readonly replaceInput: HTMLInputElement;
+	private readonly findCount: HTMLElement;
 
 	constructor(options: {
 		host: HTMLElement;
@@ -89,83 +91,61 @@ export class TextEditor implements EditSession {
 		};
 
 		this.root.classList.add('anyview-text');
-		const bar = element(doc, 'div', { cls: 'anyview-text-toolbar', parent: this.root });
-		const wrapButton = element(doc, 'button', {
-			text: '自动换行', cls: 'anyview-button', parent: bar,
-		});
-		wrapButton.setAttribute('aria-pressed', String(options.wrap));
-		const sizeLabel = element(doc, 'label', { cls: 'anyview-inline', parent: bar });
-		element(doc, 'span', { text: '字号', parent: sizeLabel });
-		const size = element(doc, 'input', {
-			attr: { type: 'range', min: '10', max: '24', step: '1', value: '14' },
-			parent: sizeLabel,
-		});
-		const findButton = element(doc, 'button', {
-			text: '查找替换', cls: 'anyview-button', parent: bar,
-		});
-		element(doc, 'span', {
-			text: `${encodingLabel(options.decoded.encoding)}${this.readOnly && options.decoded.canEncode ? ' · 只读' : ''}`,
-			cls: 'anyview-muted', parent: bar,
-		});
-		if (!options.decoded.canEncode) {
-			// Said apart from the encoding, with the one way on: the copy, which is a file that can be edited.
-			element(doc, 'span', {
-				text: '这个编码只能读取，不能修改。可另存为 UTF-8 副本后编辑。',
-				cls: 'anyview-text-readonly-note', attr: { role: 'note' }, parent: bar,
-			});
-			const copyButton = element(doc, 'button', {
-				text: '另存为 UTF-8 副本…', cls: 'anyview-button anyview-text-copy', parent: bar,
-			});
-			copyButton.addEventListener('click', () => this.copyRequested?.(), { signal: options.signal });
-		}
-
-		this.findBar = element(doc, 'div', {
-			cls: 'anyview-findbar anyview-hidden', parent: this.root,
-		});
-		this.findInput = element(doc, 'input', {
-			attr: { type: 'search', placeholder: '查找' }, parent: this.findBar,
-		});
-		const caseLabel = element(doc, 'label', { cls: 'anyview-inline', parent: this.findBar });
-		const caseBox = element(doc, 'input', {
-			attr: { type: 'checkbox' }, parent: caseLabel,
-		});
-		element(doc, 'span', { text: '区分大小写', parent: caseLabel });
-		this.replaceInput = element(doc, 'input', {
-			attr: { type: 'text', placeholder: '替换为' }, parent: this.findBar,
-		});
-		const findPrev = element(doc, 'button', {
-			text: '上一个', cls: 'anyview-button', parent: this.findBar,
-		});
-		const findNext = element(doc, 'button', {
-			text: '下一个', cls: 'anyview-button', parent: this.findBar,
-		});
-		const replaceOne = element(doc, 'button', {
-			text: '替换当前', cls: 'anyview-button', parent: this.findBar,
-		});
-		const replaceAll = element(doc, 'button', {
-			text: '全部替换', cls: 'anyview-button', parent: this.findBar,
-		});
-		const closeFind = element(doc, 'button', {
-			text: '关闭', cls: 'anyview-button', parent: this.findBar,
-		});
-		// Finding is reading; replacing is not allowed of what cannot be written back.
-		for (const control of [this.replaceInput, replaceOne, replaceAll]) control.disabled = this.readOnly;
-
+		// The text is the whole tab: no toolbar, no title, no bottom status row. Position and encoding
+		// are reported to the host's status bar; wrapping and finding live in the ⋯ menu and ⌘F.
 		this.textarea = element(doc, 'textarea', { cls: 'anyview-text-area', parent: this.root });
 		this.textarea.value = this.display;
 		this.textarea.readOnly = this.readOnly;
 		this.textarea.spellcheck = !this.code;
 		this.textarea.autocapitalize = 'off';
 		this.textarea.setAttribute('autocorrect', 'off');
-		this.textarea.setAttribute('aria-label', '文本内容');
+		// Named by a visually hidden label, not an aria-label: the host turns every aria-label into a hover bubble.
+		const label = element(doc, 'span', {
+			cls: 'anyview-visually-hidden',
+			text: '文本内容',
+			attr: { id: `anyview-text-label-${Math.random().toString(36).slice(2, 9)}` },
+			parent: this.root,
+		});
+		this.textarea.setAttribute('aria-labelledby', label.id);
 		if (this.code) this.textarea.classList.add('anyview-code-font');
-		this.setFontSize(14);
 		this.setWrap(options.wrap);
 
-		this.status = element(doc, 'div', {
-			cls: 'anyview-status anyview-text-status', parent: this.root,
+		// The find panel floats over the text, in the host's own document-search look; ⌘F opens it,
+		// ⌥⌘F opens it with the replace row, Esc closes it.
+		this.findPanel = element(doc, 'div', {
+			cls: 'anyview-find-panel document-search-container anyview-hidden', parent: this.root,
 		});
-		this.status.setAttribute('aria-live', 'polite');
+		const findRow = element(doc, 'div', { cls: 'anyview-find-row document-search', parent: this.findPanel });
+		this.findInput = element(doc, 'input', {
+			cls: 'document-search-input',
+			attr: { type: 'search', placeholder: '查找' }, parent: findRow,
+		});
+		this.findCount = element(doc, 'span', { cls: 'anyview-find-count', parent: findRow });
+		const caseToggle = element(doc, 'button', {
+			text: 'Aa', cls: 'anyview-find-case document-search-button', attr: { type: 'button', 'aria-pressed': 'false' }, parent: findRow,
+		});
+		const findPrev = element(doc, 'button', {
+			text: '↑', cls: 'document-search-button', attr: { type: 'button' }, parent: findRow,
+		});
+		const findNext = element(doc, 'button', {
+			text: '↓', cls: 'document-search-button', attr: { type: 'button' }, parent: findRow,
+		});
+		const closeFind = element(doc, 'button', {
+			text: '✕', cls: 'document-search-button anyview-find-close', attr: { type: 'button' }, parent: findRow,
+		});
+		this.replaceRow = element(doc, 'div', { cls: 'anyview-find-row document-search anyview-hidden', parent: this.findPanel });
+		this.replaceInput = element(doc, 'input', {
+			cls: 'document-search-input',
+			attr: { type: 'text', placeholder: '替换为' }, parent: this.replaceRow,
+		});
+		const replaceOne = element(doc, 'button', {
+			text: '替换当前', cls: 'anyview-button document-search-button', attr: { type: 'button' }, parent: this.replaceRow,
+		});
+		const replaceAll = element(doc, 'button', {
+			text: '全部替换', cls: 'anyview-button document-search-button', attr: { type: 'button' }, parent: this.replaceRow,
+		});
+		// Finding is reading; replacing is not allowed of what cannot be written back.
+		for (const control of [this.replaceInput, replaceOne, replaceAll]) control.disabled = this.readOnly;
 
 		const on = (target: EventTarget, type: string, fn: EventListener, signal: AbortSignal) => {
 			target.addEventListener(type, fn, { signal });
@@ -194,43 +174,62 @@ export class TextEditor implements EditSession {
 		}, signal);
 		on(this.textarea, 'keydown', (event) => {
 			const keyboard = event as KeyboardEvent;
-			if ((keyboard.metaKey || keyboard.ctrlKey) && !keyboard.altKey) {
+			if (keyboard.metaKey || keyboard.ctrlKey) {
 				const key = keyboard.key.toLowerCase();
-				if (key === 'z' && !keyboard.shiftKey) {
+				if (!keyboard.altKey) {
+					if (key === 'z' && !keyboard.shiftKey) {
+						keyboard.preventDefault();
+						void this.undo();
+					} else if ((key === 'z' && keyboard.shiftKey) || key === 'y') {
+						keyboard.preventDefault();
+						void this.redo();
+					} else if (key === 's') {
+						keyboard.preventDefault();
+						// What cannot be written back is saved as a copy, as the tab's own “保存” offers.
+						(this.readOnly ? this.copyRequested : this.saveRequested)?.();
+					} else if (key === 'f') {
+						keyboard.preventDefault();
+						this.openFind(false);
+					}
+				} else if (key === 'f') {
 					keyboard.preventDefault();
-					void this.undo();
-				} else if ((key === 'z' && keyboard.shiftKey) || key === 'y') {
-					keyboard.preventDefault();
-					void this.redo();
-				} else if (key === 's') {
-					keyboard.preventDefault();
-					// What cannot be written back is saved as a copy, as the tab's own “保存” offers.
-					(this.readOnly ? this.copyRequested : this.saveRequested)?.();
+					this.openFind(true);
 				}
+			}
+			if (keyboard.key === 'Escape' && !this.findPanel.classList.contains('anyview-hidden')) {
+				keyboard.preventDefault();
+				this.closeFind();
 			}
 			if (this.code && keyboard.key === 'Tab' && !keyboard.ctrlKey && !keyboard.metaKey) {
 				keyboard.preventDefault();
 				this.insertText('\t');
 			}
 		}, signal);
-		on(wrapButton, 'click', () => {
-			const next = !this.textarea.classList.contains('anyview-wrap');
-			this.setWrap(next);
-			wrapButton.setAttribute('aria-pressed', String(next));
+		on(this.findPanel, 'keydown', (event) => {
+			const keyboard = event as KeyboardEvent;
+			if (keyboard.key === 'Escape') {
+				keyboard.preventDefault();
+				this.closeFind();
+			} else if (keyboard.key === 'Enter' && keyboard.target === this.findInput) {
+				keyboard.preventDefault();
+				this.find(keyboard.shiftKey);
+			} else if (keyboard.key === 'Enter' && keyboard.target === this.replaceInput) {
+				keyboard.preventDefault();
+				this.replaceCurrent();
+			} else if ((keyboard.metaKey || keyboard.ctrlKey) && keyboard.altKey && keyboard.key.toLowerCase() === 'f') {
+				keyboard.preventDefault();
+				this.openFind(true);
+			}
 		}, signal);
-		on(size, 'input', () => {
-			this.setFontSize(Number(size.value));
-		}, signal);
-		on(findButton, 'click', () => {
-			toggleClass(this.findBar, 'anyview-hidden', !hasClass(this.findBar, 'anyview-hidden'));
-			if (!hasClass(this.findBar, 'anyview-hidden')) this.findInput.focus();
-		}, signal);
-		on(closeFind, 'click', () => this.findBar.classList.add('anyview-hidden'), signal);
+		on(closeFind, 'click', () => this.closeFind(), signal);
 		on(this.findInput, 'input', () => {
 			this.searchState.query = this.findInput.value;
+			this.updateFindCount();
 		}, signal);
-		on(caseBox, 'change', () => {
-			this.searchState.caseSensitive = caseBox.checked;
+		on(caseToggle, 'click', () => {
+			this.searchState.caseSensitive = !this.searchState.caseSensitive;
+			caseToggle.setAttribute('aria-pressed', String(this.searchState.caseSensitive));
+			this.updateFindCount();
 		}, signal);
 		on(findNext, 'click', () => this.find(false), signal);
 		on(findPrev, 'click', () => this.find(true), signal);
@@ -242,8 +241,6 @@ export class TextEditor implements EditSession {
 		on(this.textarea, 'blur', () => {
 			void this.flushInput();
 		}, signal);
-
-		this.updateStatus();
 	}
 
 	setSaveRequested(fn: () => void): void {
@@ -269,8 +266,59 @@ export class TextEditor implements EditSession {
 		this.textarea.classList.toggle('anyview-wrap', wrap);
 	}
 
-	private setFontSize(size: number): void {
-		this.textarea.style.fontSize = `${size}px`;
+	/** Opens the floating find panel; with replace, the replace row too. What is selected seeds the query. */
+	openFind(replace = false): void {
+		this.findPanel.classList.remove('anyview-hidden');
+		this.replaceRow.classList.toggle('anyview-hidden', !replace);
+		const selected = this.textarea.value.slice(this.textarea.selectionStart, this.textarea.selectionEnd);
+		if (selected && !selected.includes('\n')) {
+			this.findInput.value = selected;
+			this.searchState.query = selected;
+		}
+		this.updateFindCount();
+		this.findInput.focus();
+		this.findInput.select();
+	}
+
+	private closeFind(): void {
+		this.findPanel.classList.add('anyview-hidden');
+		this.textarea.focus();
+	}
+
+	/** What the ⋯ menu offers for this text: wrapping, and the two find panels. */
+	menuItems(): EditorMenuItem[] {
+		const items: EditorMenuItem[] = [
+			{
+				title: '自动换行',
+				icon: 'wrap-text',
+				checked: this.textarea.classList.contains('anyview-wrap'),
+				run: () => this.setWrap(!this.textarea.classList.contains('anyview-wrap')),
+			},
+			{ title: '查找…', icon: 'search', run: () => this.openFind(false) },
+			{ title: '替换…', icon: 'replace', run: () => this.openFind(true) },
+		];
+		if (!this.decoded.canEncode) {
+			items.push({ title: '另存为 UTF-8 副本…', icon: 'save', run: () => this.copyRequested?.() });
+		}
+		return items;
+	}
+
+	onStatusChange(fn: () => void): void {
+		this.statusListener = fn;
+	}
+
+	/** Position, size and encoding, for the host's status bar. */
+	statusParts(): string[] {
+		const value = this.textarea.value;
+		const position = positionOf(value, this.textarea.selectionStart);
+		const total = value.length === 0 ? 0 : value.split('\n').length;
+		const parts = [
+			`第 ${position.line} 行，第 ${position.column} 列`,
+			`共 ${total} 行`,
+			encodingLabel(this.decoded.encoding),
+		];
+		if (this.readOnly && this.decoded.canEncode) parts.push('只读');
+		return parts;
 	}
 
 	/** `ownStep` is true of an input the browser says was pasted or dropped in: a step of its own, not typing going on. */
@@ -393,6 +441,28 @@ export class TextEditor implements EditSession {
 		this.textarea.focus();
 		this.textarea.setSelectionRange(range[0], range[1]);
 		this.updateStatus();
+		this.updateFindCount();
+	}
+
+	/** How many places match, and which of them is in view: “2 / 3”, or that nothing matches. */
+	private updateFindCount(): void {
+		const query = this.searchState.query;
+		if (!query) {
+			this.findCount.textContent = '';
+			return;
+		}
+		const value = this.textarea.value;
+		const haystack = this.searchState.caseSensitive ? value : value.toLowerCase();
+		const needle = this.searchState.caseSensitive ? query : query.toLowerCase();
+		let total = 0;
+		let current = 0;
+		let index = haystack.indexOf(needle);
+		while (index >= 0) {
+			total++;
+			if (index <= this.textarea.selectionStart) current = total;
+			index = haystack.indexOf(needle, index + needle.length);
+		}
+		this.findCount.textContent = total === 0 ? '无结果' : `${Math.max(1, current)} / ${total}`;
 	}
 
 	private replaceCurrent(): void {
@@ -405,6 +475,7 @@ export class TextEditor implements EditSession {
 		// A replacement is one step of its own, whatever was typed just before it.
 		this.commit(false, true);
 		this.textarea.setSelectionRange(range[0], range[0] + this.replaceInput.value.length);
+		this.updateFindCount();
 	}
 
 	private replaceAll(): void {
@@ -427,6 +498,7 @@ export class TextEditor implements EditSession {
 		this.textarea.value = result;
 		// One step of its own: taking it back brings the text as it was before the whole replacement, not before the typing before that.
 		this.commit(false, true);
+		this.updateFindCount();
 	}
 
 	private insertText(text: string): void {
@@ -440,13 +512,7 @@ export class TextEditor implements EditSession {
 	}
 
 	private updateStatus(): void {
-		const value = this.textarea.value;
-		const position = positionOf(value, this.textarea.selectionStart);
-		const total = value.length === 0 ? 0 : value.split('\n').length;
-		setText(
-			this.status,
-			`第 ${position.line} 行，第 ${position.column} 列 · 共 ${total} 行 · ${encodingLabel(this.decoded.encoding)}${this.readOnly && this.decoded.canEncode ? ' · 只读' : ''}`,
-		);
+		this.statusListener?.();
 	}
 
 	async flushInput(): Promise<void> {
@@ -531,9 +597,6 @@ export class TextEditor implements EditSession {
 			target.removeEventListener(type, fn);
 		}
 		this.compositionResolve?.();
-		this.findBar.remove();
-		this.textarea.remove();
-		this.status.remove();
 		while (this.root.firstChild) this.root.removeChild(this.root.firstChild);
 	}
 

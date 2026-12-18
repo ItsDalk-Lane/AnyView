@@ -1,4 +1,4 @@
-import type { Candidate, EditSession } from '../../core/contracts';
+import type { Candidate, EditSession, EditorMenuItem } from '../../core/contracts';
 import { AppError } from '../../core/contracts';
 import { element, documentOf, clear } from '../../core/dom';
 import { encodeText, type DecodedText, type Encoding } from '../../core/text';
@@ -24,6 +24,7 @@ type PendingPaste = { text: string; record: number; column: number; rows: number
 export class CsvEditor implements EditSession {
 	private readonly host: HTMLElement;
 	private readonly doc: Document;
+	private readonly signal: AbortSignal;
 	private readonly decoded: DecodedText;
 	private readonly changed: () => void;
 	private readonly readOnly: boolean;
@@ -33,8 +34,9 @@ export class CsvEditor implements EditSession {
 	private readonly gridHost: HTMLElement;
 	private readonly sourceHost: HTMLElement;
 	private readonly sourceArea: HTMLTextAreaElement;
-	private readonly statusEl: HTMLElement;
 	private readonly issueEl: HTMLElement;
+	private statusListener: (() => void) | null = null;
+	private contextMenu: HTMLElement | null = null;
 
 	private readonly formula: HTMLInputElement;
 	private readonly history: string[] = [];
@@ -73,6 +75,7 @@ export class CsvEditor implements EditSession {
 	}) {
 		this.host = options.host;
 		this.doc = documentOf(this.host);
+		this.signal = options.signal;
 		this.decoded = options.decoded;
 		this.changed = options.changed;
 		this.readOnly = options.readOnly ?? false;
@@ -82,27 +85,18 @@ export class CsvEditor implements EditSession {
 		this.filters = Array.from({ length: Math.max(1, this.model.columnCount) }, () => '');
 
 		this.host.classList.add('anyview-csv');
-		const bar = element(this.doc, 'div', { cls: 'anyview-csv-toolbar', parent: this.host });
-		const addRow = element(this.doc, 'button', { text: '添加行', cls: 'anyview-button', parent: bar });
-		const addColumn = element(this.doc, 'button', { text: '添加列', cls: 'anyview-button', parent: bar });
-		const deleteRow = element(this.doc, 'button', { text: '删除行', cls: 'anyview-button', parent: bar });
-		const deleteColumn = element(this.doc, 'button', { text: '删除列', cls: 'anyview-button', parent: bar });
-		const sortAsc = element(this.doc, 'button', { text: '升序', cls: 'anyview-button', parent: bar });
-	const sortDesc = element(this.doc, 'button', { text: '降序', cls: 'anyview-button', parent: bar });
-		const applySort = element(this.doc, 'button', { text: '将排序写入文件', cls: 'anyview-button mod-cta', parent: bar });
-		const filterButton = element(this.doc, 'button', { text: '筛选', cls: 'anyview-button', parent: bar });
-		const headerButton = element(this.doc, 'button', { text: '标题行', cls: 'anyview-button', parent: bar });
-		const sourceButton = element(this.doc, 'button', { text: '源码视图', cls: 'anyview-button', parent: bar });
-		this.formula = element(this.doc, 'input', {
-			cls: 'anyview-csv-formula',
-			attr: { type: 'text', placeholder: '当前单元格' },
-			parent: bar,
-		});
-		this.statusEl = element(this.doc, 'div', { cls: 'anyview-status anyview-csv-status', parent: this.host });
-		this.statusEl.setAttribute('aria-live', 'polite');
-		this.issueEl = element(this.doc, 'div', { cls: 'anyview-csv-issues anyview-hidden', parent: this.host });
+		// The grid is the whole tab: structural commands live in the right-click menu and the tab's ⋯ menu,
+		// position and size in the host's status bar. Only what needs a decision shows a banner.
+		this.issueEl = element(this.doc, 'div', { cls: 'anyview-banner anyview-csv-issues anyview-hidden', parent: this.host });
 
 		const tableWrap = element(this.doc, 'div', { cls: 'anyview-csv-scroll', parent: this.host });
+		// The formula line floats over the grid while a cell is open, as a spreadsheet's own does. It sits
+		// beside the scroll area, not inside it, so it never scrolls away with the rows.
+		this.formula = element(this.doc, 'input', {
+			cls: 'anyview-csv-formula anyview-hidden',
+			attr: { type: 'text', placeholder: '当前单元格' },
+			parent: this.host,
+		});
 		this.gridHost = element(this.doc, 'div', { cls: 'anyview-csv-grid', parent: tableWrap });
 		this.sourceHost = element(this.doc, 'div', {
 			cls: 'anyview-csv-source anyview-hidden', parent: this.host,
@@ -118,32 +112,7 @@ export class CsvEditor implements EditSession {
 		const on = (target: EventTarget, type: string, fn: EventListener) => {
 			target.addEventListener(type, fn, { signal: options.signal });
 		};
-		on(addRow, 'click', () => this.addRow());
-		on(addColumn, 'click', () => this.addColumn());
-		on(deleteRow, 'click', () => this.deleteRow());
-		on(deleteColumn, 'click', () => this.deleteColumn());
-		on(sortAsc, 'click', () => {
-			this.pendingSort = { column: this.selection.column, ascending: true };
-			this.render();
-			this.renderStatus();
-		});
-		on(sortDesc, 'click', () => {
-			this.pendingSort = { column: this.selection.column, ascending: false };
-			this.render();
-			this.renderStatus();
-		});
-		on(applySort, 'click', () => this.applySort());
-		on(filterButton, 'click', () => {
-			this.filterEnabled = !this.filterEnabled;
-			filterButton.setAttribute('aria-pressed', String(this.filterEnabled));
-			this.render();
-		});
-		on(headerButton, 'click', () => {
-			this.headerEnabled = !this.headerEnabled;
-			headerButton.setAttribute('aria-pressed', String(this.headerEnabled));
-			this.render();
-		});
-		on(sourceButton, 'click', () => this.toggleSource(sourceButton));
+		on(this.gridHost, 'contextmenu', (event) => this.showGridMenu(event as MouseEvent));
 		on(this.formula, 'keydown', (event) => {
 			if ((event as KeyboardEvent).key === 'Enter') {
 				event.preventDefault();
@@ -171,12 +140,117 @@ export class CsvEditor implements EditSession {
 		on(this.gridHost, 'copy', (event) => this.onCopy(event as ClipboardEvent));
 		on(this.sourceArea, 'keydown', (event) => {
 			const keyboard = event as KeyboardEvent;
-			if ((keyboard.metaKey || keyboard.ctrlKey) && keyboard.key.toLowerCase() === 's') {
-				keyboard.preventDefault();
-				this.saveRequested?.();
+			if ((keyboard.metaKey || keyboard.ctrlKey) && !keyboard.altKey) {
+				const key = keyboard.key.toLowerCase();
+				if (key === 's') {
+					keyboard.preventDefault();
+					this.saveRequested?.();
+				} else if (key === 'z' && !keyboard.shiftKey) {
+					keyboard.preventDefault();
+					void this.undo();
+				} else if ((key === 'z' && keyboard.shiftKey) || key === 'y') {
+					keyboard.preventDefault();
+					void this.redo();
+				}
 			}
 		});
 		this.render();
+	}
+
+	/** What the tab's ⋯ menu and the grid's right-click menu offer: the same commands, on the current selection. */
+	menuItems(): EditorMenuItem[] {
+		const items: EditorMenuItem[] = [];
+		if (!this.readOnly) {
+			items.push(
+				{ title: '添加行', icon: 'plus', run: () => this.addRow() },
+				{ title: '添加列', icon: 'plus', run: () => this.addColumn() },
+				{ title: '删除行', icon: 'trash-2', run: () => this.deleteRow() },
+				{ title: '删除列', icon: 'trash-2', run: () => this.deleteColumn() },
+				{ title: '按此列升序（仅显示）', icon: 'arrow-up-narrow-wide', run: () => this.sortBy(true) },
+				{ title: '按此列降序（仅显示）', icon: 'arrow-down-wide-narrow', run: () => this.sortBy(false) },
+			);
+			if (this.pendingSort) {
+				items.push({ title: '将排序写入文件', icon: 'check', run: () => this.applySort() });
+			}
+		}
+		items.push(
+			{ title: '筛选', icon: 'filter', checked: this.filterEnabled, run: () => { this.filterEnabled = !this.filterEnabled; this.render(); } },
+			{ title: '标题行', icon: 'heading', checked: this.headerEnabled, run: () => { this.headerEnabled = !this.headerEnabled; this.render(); } },
+			{ title: this.sourceMode ? '网格视图' : '源码视图', icon: 'code', run: () => this.toggleSource() },
+		);
+		return items;
+	}
+
+	onStatusChange(fn: () => void): void {
+		this.statusListener = fn;
+	}
+
+	/** Rows, columns, separator and selection, for the host's status bar. */
+	statusParts(): string[] {
+		const parts = [
+			`${this.model.rowCount} 行`,
+			`${this.model.columnCount} 列`,
+			`分隔符 ${this.model.separator === '\t' ? '制表符' : this.model.separator}`,
+			`第 ${this.selection.record + 1} 行第 ${this.selection.column + 1} 列`,
+		];
+		if (this.sourceMode) parts.push('源码视图');
+		if (this.filterEnabled) parts.push('筛选仅影响显示');
+		if (this.pendingSort) parts.push(`待应用排序：第 ${this.pendingSort.column + 1} 列${this.pendingSort.ascending ? '升序' : '降序'}`);
+		if (this.model.issues.length > 0) parts.push('原文结构待修复');
+		return parts;
+	}
+
+	private sortBy(ascending: boolean): void {
+		this.pendingSort = { column: this.selection.column, ascending };
+		this.render();
+		this.renderStatus();
+	}
+
+	/** The grid's own menu, at the pointer: the same commands the ⋯ menu carries, on the cell that was right-clicked. */
+	private showGridMenu(event: MouseEvent): void {
+		event.preventDefault();
+		const cell = (event.target as HTMLElement | null)?.closest?.('[data-record]');
+		if (cell instanceof HTMLElement) {
+			const record = Number(cell.dataset.record);
+			const column = Number(cell.dataset.column);
+			if (Number.isFinite(record) && Number.isFinite(column)) {
+				this.selection = { record, column };
+				this.anchor = this.selection;
+				this.renderSelection();
+				this.renderStatus();
+			}
+		}
+		this.closeGridMenu();
+		const box = element(this.doc, 'div', { cls: 'anyview-context-menu', parent: this.host });
+		const rect = this.host.getBoundingClientRect();
+		box.style.left = `${Math.max(0, event.clientX - rect.left)}px`;
+		box.style.top = `${Math.max(0, event.clientY - rect.top)}px`;
+		for (const item of this.menuItems()) {
+			const button = element(this.doc, 'button', {
+				text: `${item.checked ? '✓ ' : ''}${item.title}`,
+				cls: 'anyview-context-item',
+				attr: { type: 'button' },
+				parent: box,
+			});
+			button.addEventListener('click', () => {
+				this.closeGridMenu();
+				item.run();
+			});
+		}
+		this.contextMenu = box;
+		// Anywhere pressed outside the menu ends it; a press inside is the item's own click, which ends it too.
+		this.doc.addEventListener('pointerdown', (other: Event) => {
+			if (other instanceof MouseEvent && box.contains(other.target as Node)) return;
+			this.closeGridMenu();
+		}, { signal: this.signal });
+		this.doc.addEventListener('keydown', (key) => {
+			if (key.key === 'Escape') this.closeGridMenu();
+		}, { signal: this.signal });
+	}
+
+	private closeGridMenu(): void {
+		this.contextMenu?.remove();
+		this.contextMenu = null;
 	}
 
 		setSaveRequested(fn: () => void): void {
@@ -267,15 +341,16 @@ export class CsvEditor implements EditSession {
 		this.render();
 	}
 
-	private toggleSource(button: HTMLElement): void {
+	/** Grid ⇄ source, asked for from the header icon or the ⋯ menu; what the source shows is parsed back into the grid. */
+	toggleSource(): void {
 		this.commitEdit(false);
 		if (!this.sourceMode) {
 			this.sourceMode = true;
 			this.sourceDirty = false;
 			this.sourceArea.value = this.model.toText().replace(/\r\n|\r/g, '\n');
-			this.gridHost.classList.add('anyview-hidden');
+			this.gridHost.parentElement?.classList.add('anyview-hidden');
+			this.sortBanner?.classList.add('anyview-hidden');
 			this.sourceHost.classList.remove('anyview-hidden');
-			button.textContent = '网格视图';
 			this.formula.classList.add('anyview-hidden');
 			this.sourceArea.focus();
 			this.renderStatus();
@@ -289,11 +364,15 @@ export class CsvEditor implements EditSession {
 			this.filters = Array.from({ length: Math.max(1, parsed.columnCount) }, () => '');
 			this.sourceMode = false;
 			this.sourceHost.classList.add('anyview-hidden');
-			this.gridHost.classList.remove('anyview-hidden');
-			button.textContent = '源码视图';
-			this.formula.classList.remove('anyview-hidden');
+			this.gridHost.parentElement?.classList.remove('anyview-hidden');
+			this.sortBanner?.classList.remove('anyview-hidden');
 			this.render();
 		}
+	}
+
+	/** True while the raw text is shown instead of the grid: the header icon says which way it goes. */
+	isSourceMode(): boolean {
+		return this.sourceMode;
 	}
 
 	private sourceChanged(): void {
@@ -466,7 +545,6 @@ export class CsvEditor implements EditSession {
 				this.anchor = position;
 				this.selection = position;
 			}
-			this.formula.value = this.model.value(position.record, position.column);
 			this.renderSelection();
 			this.renderStatus();
 		});
@@ -530,18 +608,21 @@ export class CsvEditor implements EditSession {
 		});
 		input.value = value;
 		this.editing = position;
+		this.formula.value = value;
+		this.formula.classList.remove('anyview-hidden');
+		input.addEventListener('input', () => this.mirrorFormula());
 		input.focus();
 		const commit = (save: boolean) => {
 			if (!this.editing) return;
 			this.editing = null;
 			input.remove();
+			this.formula.classList.add('anyview-hidden');
 			if (save) {
 				this.snapshot();
 				if (!this.model.setValue(position.record, position.column, input.value)) {
 					this.history.pop();
 				} else {
 					this.markChanged();
-					this.formula.value = input.value;
 				}
 			}
 			this.render();
@@ -566,15 +647,16 @@ export class CsvEditor implements EditSession {
 		input.addEventListener('blur', () => commit(true));
 	}
 
+	/** The formula line's Enter or blur: what it holds goes into the open cell, which takes it as its own value. */
 	private commitFormula(): void {
-		if (this.readOnly || this.sourceMode) return;
-		const position = this.selection;
-		const value = this.formula.value;
-		if (this.model.value(position.record, position.column) === value) return;
-		this.snapshot();
-		if (this.model.setValue(position.record, position.column, value)) this.markChanged();
-		else this.history.pop();
-		this.render();
+		if (this.readOnly || this.sourceMode || !this.editing) return;
+		const input = this.gridHost.querySelector<HTMLTextAreaElement>('textarea.anyview-csv-cell-editor');
+		if (input) input.value = this.formula.value;
+	}
+
+	/** The value being typed into the open cell is mirrored on the formula line, as a spreadsheet does. */
+	private mirrorFormula(): void {
+		if (this.editing) this.formula.value = this.gridHost.querySelector<HTMLTextAreaElement>('textarea.anyview-csv-cell-editor')?.value ?? '';
 	}
 
 	private commitEdit(save: boolean): void {
@@ -615,7 +697,6 @@ export class CsvEditor implements EditSession {
 			};
 			this.selection = next;
 			this.anchor = next;
-			this.formula.value = this.model.value(next.record, next.column);
 			this.renderSelection();
 			this.renderStatus();
 			this.gridHost.querySelector<HTMLElement>(
@@ -714,18 +795,35 @@ export class CsvEditor implements EditSession {
 	}
 
 	private renderStatus(): void {
-		const parts = [
-			`${this.model.rowCount} 行`,
-			`${this.model.columnCount} 列`,
-			`分隔符 ${this.model.separator === '\t' ? '制表符' : this.model.separator}`,
-			`第 ${this.selection.record + 1} 行第 ${this.selection.column + 1} 列`,
-		];
-		if (this.sourceMode) parts.push('源码视图');
-		if (this.filterEnabled) parts.push('筛选仅影响显示');
-		if (this.pendingSort) parts.push(`待应用排序：第 ${this.pendingSort.column + 1} 列${this.pendingSort.ascending ? '升序' : '降序'}`);
-		if (this.model.issues.length > 0) parts.push('原文结构待修复');
-		this.statusEl.textContent = parts.join(' · ');
-		}
+		this.statusListener?.();
+		this.renderSortBanner();
+	}
+
+	/** An order asked for and not yet written is a decision waiting: a thin banner says it, with the one way to write it. */
+	private sortBanner: HTMLElement | null = null;
+
+	private renderSortBanner(): void {
+		this.sortBanner?.remove();
+		this.sortBanner = null;
+		if (!this.pendingSort || this.readOnly) return;
+		const { column, ascending } = this.pendingSort;
+		const box = element(this.doc, 'div', { cls: 'anyview-banner anyview-csv-sort-banner' });
+		// Above the grid, under any structural warning: thin, and gone once the order is written or cancelled.
+		this.host.insertBefore(box, this.issueEl.nextSibling);
+		element(this.doc, 'span', {
+			text: `第 ${column + 1} 列按${ascending ? '升' : '降'}序显示，尚未写入文件。`,
+			parent: box,
+		});
+		const apply = element(this.doc, 'button', { text: '写入文件', cls: 'anyview-button mod-cta', parent: box });
+		apply.addEventListener('click', () => this.applySort(), { signal: this.signal });
+		const cancel = element(this.doc, 'button', { text: '取消排序', cls: 'anyview-button', parent: box });
+		cancel.addEventListener('click', () => {
+			this.pendingSort = null;
+			this.render();
+			this.renderStatus();
+		}, { signal: this.signal });
+		this.sortBanner = box;
+	}
 
  async flushInput(): Promise<void> {
 		if (this.composing) {
@@ -840,6 +938,8 @@ export class CsvEditor implements EditSession {
 		if (this.disposed) return;
 		this.disposed = true;
 		this.compositionResolve?.();
+		this.contextMenu = null;
+		this.sortBanner = null;
 		while (this.host.firstChild) this.host.removeChild(this.host.firstChild);
 		this.host.classList.remove('anyview-csv');
 	}

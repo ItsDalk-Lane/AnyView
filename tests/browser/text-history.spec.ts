@@ -27,15 +27,17 @@ const typed = (page: Page, text: string, gap: number): Promise<void> =>
 		[text, gap] as const,
 	);
 
-/** Replaces from the find bar, in the same moment: all there is, or the one in view. */
+/** Replaces from the floating find panel, in the same moment: all there is, or the one in view. ⌥⌘F opens it with the replace row. */
 const replaced = (page: Page, query: string, replacement: string, which: '全部替换' | '替换当前'): Promise<void> =>
 	page.evaluate(
 		([lookFor, put, button]) => {
 			const host = document.getElementById('editor-host')!;
+			const area = host.querySelector('textarea')!;
+			area.focus();
+			area.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, altKey: true, bubbles: true }));
 			const find = (label: string) => Array.from(host.querySelectorAll('button')).find((one) => one.textContent === label)!;
-			find('查找替换').click();
-			const search = host.querySelector<HTMLInputElement>('.anyview-findbar input[type="search"]')!;
-			const putIn = host.querySelector<HTMLInputElement>('.anyview-findbar input[placeholder="替换为"]')!;
+			const search = host.querySelector<HTMLInputElement>('.anyview-find-panel input[type="search"]')!;
+			const putIn = host.querySelector<HTMLInputElement>('.anyview-find-panel input[placeholder="替换为"]')!;
 			search.value = lookFor;
 			search.dispatchEvent(new Event('input'));
 			putIn.value = put;
