@@ -1,9 +1,9 @@
 {
 	"id": "anyview",
 	"name": "AnyView",
-	"version": "1.0.2",
+	"version": "0.0.1",
 	"minAppVersion": "1.15.1",
-	"description": "Open and edit text, code, CSV and HTML files, and preview DOCX, XLSX and PPTX files read-only inside the app.",
+	"description": "Open and render TXT, DOCX, PDF, PPTX, HTML and other file formats directly inside Obsidian.",
 	"author": "study_superior",
 	"isDesktopOnly": false
 }

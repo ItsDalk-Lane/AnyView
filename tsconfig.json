@@ -8,13 +8,12 @@
 		"noImplicitReturns": true,
 		"noFallthroughCasesInSwitch": true,
 		"noUncheckedIndexedAccess": true,
-		"moduleResolution": "bundler",
+		"moduleResolution": "node",
 		"isolatedModules": true,
 		"skipLibCheck": true,
 		"forceConsistentCasingInFileNames": true,
 		"allowSyntheticDefaultImports": true,
-		"lib": ["ES2021", "DOM"],
-		"jsx": "react-jsx"
+		"lib": ["ES2021", "DOM"]
 	},
-	"include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "vitest.config.ts"]
+	"include": ["src/**/*.ts"]
 }
