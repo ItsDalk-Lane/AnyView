@@ -1,8 +1,8 @@
 # AnyView
 
-An Obsidian plugin that opens and renders common file formats — TXT, DOCX, PDF, PPTX, HTML and more — directly inside the app.
+An early scaffold for a file viewer in Obsidian. No file formats are supported yet.
 
-> **Status:** skeleton only. The plugin currently registers no file formats and contains no rendering logic.
+> **Status (0.0.2):** skeleton only. The plugin currently registers no file formats and contains no rendering logic. If you depend on the features of 1.0.x, you can keep using your already-installed version. See the [1.0.2 release](https://github.com/ItsDalk-Lane/AnyView/releases/tag/1.0.2) for the previous feature build.
 
 ## Requirements
 
