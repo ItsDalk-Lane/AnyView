@@ -1,7 +1,7 @@
 {
 	"name": "anyview",
 	"version": "0.0.1",
-	"description": "Open and render TXT, DOCX, PDF, PPTX, HTML and other file formats directly inside the app.",
+	"description": "Early build of a viewer for TXT, DOCX, PDF, PPTX, HTML and other file formats inside the app. No file formats are supported yet.",
 	"main": "main.js",
 	"type": "module",
 	"scripts": {
