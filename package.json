@@ -1,7 +1,7 @@
 {
 	"name": "anyview",
 	"version": "0.0.1",
-	"description": "Open and render TXT, DOCX, PDF, PPTX, HTML and other file formats directly inside Obsidian.",
+	"description": "Open and render TXT, DOCX, PDF, PPTX, HTML and other file formats directly inside the app.",
 	"main": "main.js",
 	"type": "module",
 	"scripts": {
