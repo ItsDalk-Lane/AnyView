@@ -1,7 +1,7 @@
 {
 	"id": "anyview",
 	"name": "AnyView",
-	"version": "0.0.1",
+	"version": "0.0.2",
 	"minAppVersion": "1.15.1",
 	"description": "Early build of a viewer for TXT, DOCX, PDF, PPTX, HTML and other file formats inside the app. No file formats are supported yet.",
 	"author": "study_superior",
